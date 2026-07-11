@@ -56,7 +56,8 @@ class ConversationWorker(QThread):
                 reply = self._brain.ask(text)
                 self.reply_ready.emit(reply)
 
-                speaking_state = "speaking_local" if self._brain.last_backend == "ollama" else "speaking"
+                is_local = (self._brain.last_backend or "").startswith("ollama")
+                speaking_state = "speaking_local" if is_local else "speaking"
                 self.state_changed.emit(speaking_state)
                 speech.speak(reply)
 

@@ -113,6 +113,8 @@ class SystemDashboard(QWidget):
         self._proc_cache: dict[int, psutil.Process] = {}
         self._openai_usage_cache = {"available": False, "note": "not checked yet"}
         self._weather_cache = {"available": False, "note": "not checked yet"}
+        self._ollama_tags_cache: set[str] | None = None
+        self._ollama_tags_time = 0.0
 
         self.open_requested.connect(self._show_and_raise)
 
@@ -246,33 +248,67 @@ class SystemDashboard(QWidget):
         )
         self._view.page().runJavaScript(script)
 
+    def _installed_local_models(self) -> set[str] | None:
+        """Names of models Ollama has pulled, or None if Ollama is unreachable.
+
+        Cached briefly — this runs on the 1s refresh tick.
+        """
+        now = time.time()
+        if now - self._ollama_tags_time < 30:
+            return self._ollama_tags_cache
+        self._ollama_tags_time = now
+        try:
+            import httpx
+
+            response = httpx.get(f"{config.OLLAMA_HOST}/api/tags", timeout=2.0)
+            response.raise_for_status()
+            self._ollama_tags_cache = {
+                m["name"] for m in response.json().get("models", [])
+            }
+        except Exception:  # noqa: BLE001
+            self._ollama_tags_cache = None
+        return self._ollama_tags_cache
+
     def _usage_rows(self) -> list[dict]:
+        cloud = [
+            ("gemini", "GEMINI", bool(config.GEMINI_API_KEY)),
+            ("claude", "CLAUDE", bool(config.ANTHROPIC_API_KEY)),
+            ("openai", "OPENAI", bool(config.OPENAI_API_KEY)),
+        ]
         if self._brain is None:
             return [
-                {"name": name.upper(), "backend": name, "available": False, "clickable": False,
-                 "active": False, "note": "not initialized"}
-                for name in ("gemini", "ollama", "claude", "openai")
+                {"name": label, "backend": backend, "available": False,
+                 "clickable": False, "active": False, "note": "not initialized"}
+                for backend, label, _ in cloud
             ]
 
-        key_configured = {
-            "gemini": bool(config.GEMINI_API_KEY),
-            "ollama": True,  # local, no key required
-            "claude": bool(config.ANTHROPIC_API_KEY),
-            "openai": bool(config.OPENAI_API_KEY),
-        }
+        installed = self._installed_local_models()
+
+        entries = [
+            (backend, label, configured, "no API key set in .env")
+            for backend, label, configured in cloud
+        ]
+        for model in config.LOCAL_MODELS:
+            backend_id = f"ollama/{model}"
+            if installed is None:
+                configured, note = False, "Ollama isn't running"
+            elif model in installed:
+                configured, note = True, ""
+            else:
+                configured, note = False, f"not pulled — run: ollama pull {model}"
+            entries.append((backend_id, f"{model.upper()} · LOCAL", configured, note))
 
         rows = []
-        for backend in ("gemini", "ollama", "claude", "openai"):
-            stats = self._brain.usage[backend]
+        for backend_id, label, configured, offline_note in entries:
+            stats = self._brain.usage.get(
+                backend_id, {"requests": 0, "input_tokens": 0, "output_tokens": 0}
+            )
             total = stats["input_tokens"] + stats["output_tokens"]
-            configured = key_configured[backend]
-            active = self._brain.active_backend == backend
-
             row = {
-                "name": backend.upper(),
-                "backend": backend,
+                "name": label,
+                "backend": backend_id,
                 "clickable": configured,
-                "active": active,
+                "active": self._brain.active_backend == backend_id,
             }
             if stats["requests"] > 0:
                 row.update({
@@ -283,7 +319,7 @@ class SystemDashboard(QWidget):
             else:
                 row.update({
                     "available": False,
-                    "note": "no requests yet this session" if configured else "no API key set in .env",
+                    "note": "no requests yet this session" if configured else offline_note,
                 })
             rows.append(row)
 

@@ -14,6 +14,17 @@ OLLAMA_MODEL = os.getenv("JARVIS_OLLAMA_MODEL", "llama3.2:3b")
 # the first call after Ollama starts (subsequent calls are much faster).
 OLLAMA_TIMEOUT_SEC = float(os.getenv("JARVIS_OLLAMA_TIMEOUT", "180"))
 
+# Local models offered as switchable backends on the dashboard (all served by
+# the local Ollama runtime — each gets its own button). Comma-separated.
+LOCAL_MODELS = [
+    m.strip()
+    for m in os.getenv(
+        "JARVIS_LOCAL_MODELS",
+        "llama3.2:3b,llama3.2:1b,qwen2.5:1.5b,gemma3:4b",
+    ).split(",")
+    if m.strip()
+]
+
 ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY", "")
 ANTHROPIC_MODEL = os.getenv("JARVIS_ANTHROPIC_MODEL", "claude-sonnet-5")
 

@@ -34,7 +34,15 @@ SYSTEM_PROMPT = (
 MAX_HISTORY_TURNS = 10
 MAX_TOOL_ITERATIONS = 5
 
-BACKENDS = ("gemini", "ollama", "claude", "openai")
+CLOUD_BACKENDS = ("gemini", "claude", "openai")
+
+
+def local_backend_id(model: str) -> str:
+    return f"ollama/{model}"
+
+
+def all_backend_ids() -> tuple[str, ...]:
+    return CLOUD_BACKENDS + tuple(local_backend_id(m) for m in config.LOCAL_MODELS)
 
 BROWSER_TOOLS = [
     {
@@ -170,9 +178,12 @@ class Brain:
         self._plain_history: list[dict] = []  # [{"role": "user"|"assistant", "text": str}]
         self._browser: BrowserController | None = None
         self.last_backend: str | None = None
-        self.active_backend = config.DEFAULT_BACKEND if config.DEFAULT_BACKEND in BACKENDS else "ollama"
+        self.active_backend = self._resolve_backend(config.DEFAULT_BACKEND)
         self._show_dashboard_callback = show_dashboard_callback
-        self.usage = {name: {"requests": 0, "input_tokens": 0, "output_tokens": 0} for name in BACKENDS}
+        self.usage = {
+            name: {"requests": 0, "input_tokens": 0, "output_tokens": 0}
+            for name in all_backend_ids()
+        }
 
     def reset(self) -> None:
         self._plain_history.clear()
@@ -186,11 +197,31 @@ class Brain:
     def browser_active(self) -> bool:
         return self._browser is not None
 
-    def set_active_backend(self, name: str) -> None:
+    @staticmethod
+    def _resolve_backend(name: str) -> str:
+        """Map a user-supplied backend name to a canonical backend id.
+
+        Accepts cloud names ("gemini"), full local ids ("ollama/gemma3:4b"),
+        bare local model names ("gemma3:4b"), or the legacy alias "ollama"
+        (which picks OLLAMA_MODEL, falling back to the first local model).
+        """
         name = name.strip().lower()
-        if name not in BACKENDS:
-            raise ValueError(f"Unknown backend: {name}")
-        self.active_backend = name
+        if name in CLOUD_BACKENDS:
+            return name
+        if name == "ollama":
+            if config.OLLAMA_MODEL in config.LOCAL_MODELS:
+                return local_backend_id(config.OLLAMA_MODEL)
+            if config.LOCAL_MODELS:
+                return local_backend_id(config.LOCAL_MODELS[0])
+            raise ValueError("No local models configured (JARVIS_LOCAL_MODELS is empty)")
+        if name in all_backend_ids():
+            return name
+        if name in config.LOCAL_MODELS:
+            return local_backend_id(name)
+        raise ValueError(f"Unknown backend: {name}")
+
+    def set_active_backend(self, name: str) -> None:
+        self.active_backend = self._resolve_backend(name)
 
     def _get_browser(self) -> BrowserController:
         if self._browser is None:
@@ -215,8 +246,8 @@ class Brain:
             if not config.GEMINI_API_KEY:
                 raise RuntimeError("GEMINI_API_KEY is not set in .env")
             return self._ask_gemini(user_text)
-        if backend == "ollama":
-            return self._ask_ollama(user_text)
+        if backend.startswith("ollama/"):
+            return self._ask_ollama(user_text, backend.split("/", 1)[1])
         if backend == "claude":
             if not config.ANTHROPIC_API_KEY:
                 raise RuntimeError("ANTHROPIC_API_KEY is not set in .env")
@@ -297,7 +328,7 @@ class Brain:
 
     # -- Ollama (local, no tool-use) -----------------------------------
 
-    def _ask_ollama(self, user_text: str) -> str:
+    def _ask_ollama(self, user_text: str, model: str) -> str:
         messages = [{"role": "system", "content": SYSTEM_PROMPT}]
         messages.extend(
             {"role": t["role"], "content": t["text"]} for t in self._plain_history
@@ -306,14 +337,14 @@ class Brain:
 
         response = httpx.post(
             f"{config.OLLAMA_HOST}/api/chat",
-            json={"model": config.OLLAMA_MODEL, "messages": messages, "stream": False},
+            json={"model": model, "messages": messages, "stream": False},
             timeout=config.OLLAMA_TIMEOUT_SEC,
         )
         response.raise_for_status()
         data = response.json()
         reply = data["message"]["content"].strip()
 
-        stats = self.usage["ollama"]
+        stats = self.usage[local_backend_id(model)]
         stats["requests"] += 1
         stats["input_tokens"] += data.get("prompt_eval_count", 0) or 0
         stats["output_tokens"] += data.get("eval_count", 0) or 0
