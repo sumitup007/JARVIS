@@ -77,6 +77,30 @@ class ConversationWorker(QThread):
             self.finished_turn.emit()
 
 
+class AnnounceWorker(QThread):
+    """Speaks one unprompted announcement (e.g. a reminder firing) off the UI thread.
+
+    No listening, no brain — just TTS. main.py suspends voice activation before
+    starting it and resumes on `finished`.
+    """
+
+    state_changed = pyqtSignal(str)
+    error = pyqtSignal(str)
+
+    def __init__(self, text: str, parent=None) -> None:
+        super().__init__(parent)
+        self._text = text
+
+    def run(self) -> None:
+        try:
+            self.state_changed.emit("speaking")
+            speech.speak(self._text)
+            self.state_changed.emit("idle")
+        except Exception as exc:  # noqa: BLE001
+            self.error.emit(f"Couldn't speak announcement: {exc}")
+            self.state_changed.emit("idle")
+
+
 class TextCommandWorker(QThread):
     """Sends one typed command (from the dashboard's command line) to the brain.
 

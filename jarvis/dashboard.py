@@ -103,6 +103,7 @@ class SystemDashboard(QWidget):
 
         self._brain = None
         self._voice_activation = None
+        self._reminder_store = None
         self._jarvis_state = "idle"
         self._last_backend = "—"
         self._last_activation = "—"
@@ -134,10 +135,11 @@ class SystemDashboard(QWidget):
 
         self._slow_tick_counter = 0
 
-    def attach(self, brain, voice_activation) -> None:
-        """Wire in the live Brain/VoiceActivationListener for status widgets."""
+    def attach(self, brain, voice_activation, reminder_store=None) -> None:
+        """Wire in the live Brain/VoiceActivationListener/ReminderStore for status widgets."""
         self._brain = brain
         self._voice_activation = voice_activation
+        self._reminder_store = reminder_store
 
     def request_open(self) -> None:
         """Thread-safe: call from any thread to show/raise the dashboard."""
@@ -225,6 +227,8 @@ class SystemDashboard(QWidget):
             "last_error": self._last_error,
             "usage": self._usage_rows(),
             "weather": self._weather_cache,
+            # Every fast tick so the card's countdowns stay live.
+            "reminders": self._reminder_store.dashboard_rows() if self._reminder_store else [],
         }
 
         if do_slow:

@@ -26,7 +26,9 @@ SYSTEM_PROMPT = (
     "performance, speed, resource usage, CPU, memory, RAM, disk space, or how the computer is "
     "running. You can also control this PC directly via tools: open or close applications, "
     "set/mute the system volume, control media playback (play/pause, next, previous), and "
-    "lock the screen. After using a tool, briefly tell the user what you did or what you found. "
+    "lock the screen. You can set spoken reminders, timers, and alarms with the set_reminder tool "
+    "(pass the user's time phrase verbatim), list them, and cancel them — JARVIS will announce "
+    "each one aloud when it's due. After using a tool, briefly tell the user what you did or what you found. "
     "NEVER say you did something (opened a site, opened the dashboard, clicked, searched) "
     "unless you actually called the matching tool in this turn — if an action is warranted, "
     "call the tool first, then describe the result. "
@@ -213,7 +215,40 @@ SYSTEM_CONTROL_TOOLS = [
     },
 ]
 
-ALL_TOOLS = BROWSER_TOOLS + SYSTEM_TOOLS + SYSTEM_CONTROL_TOOLS  # Gemini-shaped; others are derived from this
+REMINDER_TOOLS = [
+    {
+        "name": "set_reminder",
+        "description": "Set a spoken reminder, timer, or alarm. Pass the user's time phrase verbatim "
+        "(relative like 'in 20 minutes' / '5 minutes' / 'in 2 hours', or absolute like 'at 6:30 pm', "
+        "'at 18:30', 'tomorrow at 7 am') and the message to announce. If the time can't be parsed, "
+        "the tool returns a clarifying question — relay it to the user.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "time_phrase": {"type": "string", "description": "When to fire, as the user said it, e.g. 'in 20 minutes' or 'at 6:30 pm'"},
+                "message": {"type": "string", "description": "What to announce, e.g. 'take the pizza out' or 'your 5 minute timer is done'"},
+            },
+            "required": ["time_phrase", "message"],
+        },
+    },
+    {
+        "name": "list_reminders",
+        "description": "List all pending reminders and timers with when each will fire.",
+        "parameters": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "cancel_reminder",
+        "description": "Cancel a pending reminder/timer matched by a few words of its message, "
+        "e.g. 'pizza' to cancel the take-the-pizza-out reminder.",
+        "parameters": {
+            "type": "object",
+            "properties": {"query": {"type": "string", "description": "Words from the reminder's message to match"}},
+            "required": ["query"],
+        },
+    },
+]
+
+ALL_TOOLS = BROWSER_TOOLS + SYSTEM_TOOLS + SYSTEM_CONTROL_TOOLS + REMINDER_TOOLS  # Gemini-shaped; others are derived from this
 
 OPENAI_TOOLS = [
     {"type": "function", "function": {"name": t["name"], "description": t["description"], "parameters": t["parameters"]}}
@@ -227,7 +262,7 @@ CLAUDE_TOOLS = [
 
 
 class Brain:
-    def __init__(self, show_dashboard_callback=None) -> None:
+    def __init__(self, show_dashboard_callback=None, reminder_store=None) -> None:
         # Plain-text turn history, provider-agnostic — each backend converts this
         # into its own message format per request. Tool-call bookkeeping stays
         # local to a single ask() call and isn't preserved across turns/backends.
@@ -236,6 +271,7 @@ class Brain:
         self.last_backend: str | None = None
         self.active_backend = self._resolve_backend(config.DEFAULT_BACKEND)
         self._show_dashboard_callback = show_dashboard_callback
+        self._reminder_store = reminder_store
         self.usage = {
             name: {"requests": 0, "input_tokens": 0, "output_tokens": 0}
             for name in all_backend_ids()
@@ -327,6 +363,12 @@ class Brain:
             handler = self._SYSTEM_CONTROL_HANDLERS.get(name)
             if handler is not None:
                 return handler(**args)
+            if name in ("set_reminder", "list_reminders", "cancel_reminder"):
+                if self._reminder_store is None:
+                    return "Reminders aren't available right now."
+                if name == "set_reminder":
+                    return self._reminder_store.add_reminder(**args)
+                return getattr(self._reminder_store, name)(**args)
             if name == "show_system_performance":
                 if self._show_dashboard_callback is None:
                     return "System Performance dashboard isn't available right now."

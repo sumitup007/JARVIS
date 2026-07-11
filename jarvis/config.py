@@ -66,6 +66,15 @@ VOSK_SILENCE_TIMEOUT_SEC = float(os.getenv("JARVIS_VOSK_SILENCE_TIMEOUT", "1.5")
 # Dashboard: folder to scan for the "recent projects" widget
 PROJECTS_ROOT = os.getenv("JARVIS_PROJECTS_ROOT", str(Path.home() / "code"))
 
+# Voice reminders & timers: JSON file where pending reminders persist across
+# restarts (directory is created on first save).
+REMINDERS_PATH = Path(
+    os.getenv(
+        "JARVIS_REMINDERS_PATH",
+        str(Path(__file__).resolve().parent.parent / "jarvis_data" / "reminders.json"),
+    )
+)
+
 # Dashboard: optional OpenAI Admin key (sk-admin-...), used ONLY to display real
 # org-wide usage as a secondary figure on the OpenAI card (separate from the
 # regular OPENAI_API_KEY above, which is what JARVIS chats through).

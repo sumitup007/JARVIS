@@ -113,6 +113,7 @@
     grid-template-areas:
       "core"
       "console"
+      "reminders"
       "directives"
       "scratchpad"
       "telemetry"
@@ -126,16 +127,18 @@
         "core core"
         "console console"
         "directives telemetry"
-        "scratchpad focus";
+        "scratchpad focus"
+        "reminders reminders";
     }
   }
   @media (min-width: 1180px) {
     .dashboard-grid-home {
       grid-template-columns: 350px 1fr 350px;
-      grid-template-rows: auto 1fr;
+      grid-template-rows: auto 1fr auto;
       grid-template-areas:
         "directives core telemetry"
-        "scratchpad console focus";
+        "scratchpad console focus"
+        "reminders reminders reminders";
     }
   }
 
@@ -785,6 +788,49 @@
   .focus-btn:hover:not(.focus-btn-primary) {
     border-color: var(--cyan);
     color: var(--cyan);
+  }
+
+  /* ---------- Reminders & Timers Card ---------- */
+  .card-reminders {
+    grid-area: reminders;
+    min-height: 160px;
+  }
+  .reminders-list {
+    flex: 1;
+    overflow-y: auto;
+    max-height: 220px;
+  }
+  .reminders-list::-webkit-scrollbar { width: 4px; }
+  .reminders-list::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.08); border-radius: 2px; }
+  .reminder-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 8px 0;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+  }
+  .reminder-msg {
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--text);
+  }
+  .reminder-due {
+    font-size: 11px;
+    color: var(--text-dim);
+    margin-top: 2px;
+  }
+  .reminder-countdown {
+    font-family: var(--font-mono);
+    font-size: 16px;
+    font-weight: 600;
+    color: var(--cyan-light);
+    white-space: nowrap;
+  }
+  .reminders-empty {
+    font-size: 11px;
+    color: var(--text-dim);
+    padding: 8px 0;
   }
 
   /* ---- Habit Tracker CSS ---- */
@@ -1439,6 +1485,14 @@
           <button class="focus-btn" id="focus-reset-btn">Reset</button>
         </div>
       </div>
+
+      <!-- Reminders & Timers Card -->
+      <div class="card card-reminders">
+        <div class="card-title">Reminders &amp; Timers</div>
+        <div class="reminders-list" id="reminders-list">
+          <div class="reminders-empty">No reminders set</div>
+        </div>
+      </div>
     </div>
 
     <!-- SYSTEMS TAB CONTENT -->
@@ -1869,6 +1923,40 @@
     }).join("");
   }
 
+  // ---------- Reminders & Timers Card ----------
+  function escapeHtmlText(s) {
+    return String(s).replace(/[&<>"']/g, c => (
+      { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]
+    ));
+  }
+
+  // mm:ss under an hour, h:mm at or above it
+  function formatCountdown(totalSeconds) {
+    const s = Math.max(0, Math.floor(totalSeconds));
+    if (s < 3600) {
+      return String(Math.floor(s / 60)).padStart(2, "0") + ":" + String(s % 60).padStart(2, "0");
+    }
+    const h = Math.floor(s / 3600);
+    const m = Math.floor((s % 3600) / 60);
+    return h + ":" + String(m).padStart(2, "0");
+  }
+
+  function renderReminders(rows) {
+    const container = document.getElementById("reminders-list");
+    if (!container) return;
+    if (!rows || rows.length === 0) {
+      container.innerHTML = '<div class="reminders-empty">No reminders set</div>';
+      return;
+    }
+    container.innerHTML = rows.map(r => `<div class="reminder-row">
+      <div style="display: flex; flex-direction: column; min-width: 0;">
+        <div class="reminder-msg">${escapeHtmlText(r.message)}</div>
+        <div class="reminder-due">at ${escapeHtmlText(r.due_display)}</div>
+      </div>
+      <div class="reminder-countdown">${formatCountdown(r.due_in_seconds)}</div>
+    </div>`).join("");
+  }
+
   // ---------- Live Dashboard Data Processing ----------
   const sparkHistory = [];
 
@@ -2011,6 +2099,11 @@
     }
     if (data.projects) {
       renderList("projects-list", data.projects, "sub");
+    }
+
+    // Reminders & Timers card (sent on every fast tick — live countdowns)
+    if (data.reminders !== undefined) {
+      renderReminders(data.reminders);
     }
 
     // Render backend usage pills in console & detailed list in analytics

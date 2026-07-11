@@ -11,6 +11,9 @@ __pycache__/
 # Large downloaded speech models
 jarvis/models/
 
+# Local runtime data (pending reminders, etc.)
+jarvis_data/
+
 # Logs and editor state
 *.log
 .vscode/

@@ -5,9 +5,10 @@ import sys
 from PyQt6.QtWidgets import QApplication
 
 from .brain import Brain
-from .conversation_worker import ConversationWorker, TextCommandWorker
+from .conversation_worker import AnnounceWorker, ConversationWorker, TextCommandWorker
 from .dashboard import SystemDashboard
 from .overlay import JarvisOverlay
+from .reminders import ReminderStore
 from .voice_activation import VoiceActivationListener
 
 DEFAULT_TOOLTIP = 'JARVIS — click to talk, double-clap or "hey jarvis" also works'
@@ -23,12 +24,22 @@ class JarvisApp:
         self.overlay = JarvisOverlay()
         self.voice_activation = VoiceActivationListener()
         self.dashboard = SystemDashboard()
-        self.brain = Brain(show_dashboard_callback=self.dashboard.request_open)
-        self.dashboard.attach(brain=self.brain, voice_activation=self.voice_activation)
+        self.reminder_store = ReminderStore()  # main thread: owns the QTimer scheduling
+        self.brain = Brain(
+            show_dashboard_callback=self.dashboard.request_open,
+            reminder_store=self.reminder_store,
+        )
+        self.dashboard.attach(
+            brain=self.brain,
+            voice_activation=self.voice_activation,
+            reminder_store=self.reminder_store,
+        )
         self.dashboard.bridge.command_handler = self._handle_dashboard_command
         self.dashboard.bridge.backend_handler = self._handle_backend_switch
         self.worker: ConversationWorker | None = None
         self.text_worker: TextCommandWorker | None = None
+        self.announce_worker: AnnounceWorker | None = None
+        self._announcement_queue: list[str] = []
         self._jarvis_state = "idle"
         self._dashboard_visible = False
 
@@ -37,12 +48,15 @@ class JarvisApp:
         self.overlay.dashboard_requested.connect(self.dashboard.request_open)
         self.voice_activation.activation_requested.connect(self.start_turn)
         self.voice_activation.error.connect(self._on_activation_error)
+        self.reminder_store.announce.connect(self._on_reminder_announce)
         self.dashboard.visibility_changed.connect(self._on_dashboard_visibility_changed)
         self.app.aboutToQuit.connect(self.brain.close)
 
     def _is_busy(self) -> bool:
-        return (self.worker is not None and self.worker.isRunning()) or (
-            self.text_worker is not None and self.text_worker.isRunning()
+        return (
+            (self.worker is not None and self.worker.isRunning())
+            or (self.text_worker is not None and self.text_worker.isRunning())
+            or (self.announce_worker is not None and self.announce_worker.isRunning())
         )
 
     def start_turn(self, *args) -> None:
@@ -64,7 +78,37 @@ class JarvisApp:
         self.worker.start()
 
     def _on_turn_finished(self) -> None:
-        self.voice_activation.resume()
+        # Announcements that came due mid-conversation were queued — speak the
+        # backlog now (keeps voice activation suspended); otherwise release the mic.
+        if self._announcement_queue:
+            self._speak_announcement(self._announcement_queue.pop(0))
+        else:
+            self.voice_activation.resume()
+
+    # -- Reminder announcements (fired by ReminderStore on the main thread) ----
+
+    def _on_reminder_announce(self, text: str) -> None:
+        print(f"[Reminder] {text}")
+        if self._is_busy():
+            # A turn (or another announcement) owns the mic/speakers — queue it.
+            self._announcement_queue.append(text)
+            return
+        self._speak_announcement(text)
+
+    def _speak_announcement(self, text: str) -> None:
+        # speech.speak blocks, so it must run off the main thread.
+        self.voice_activation.suspend()
+        self.announce_worker = AnnounceWorker(text)
+        self.announce_worker.state_changed.connect(self._on_state_changed)
+        self.announce_worker.error.connect(lambda msg: print(f"[Reminder] {msg}"))
+        self.announce_worker.finished.connect(self._on_announcement_finished)
+        self.announce_worker.start()
+
+    def _on_announcement_finished(self) -> None:
+        if self._announcement_queue:
+            self._speak_announcement(self._announcement_queue.pop(0))
+        else:
+            self.voice_activation.resume()
 
     def _on_state_changed(self, state: str) -> None:
         self._jarvis_state = state
