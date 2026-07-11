@@ -10,7 +10,7 @@ import json
 
 import httpx
 
-from . import config
+from . import config, system_control
 from .browser_control import BrowserController, BrowserError
 
 SYSTEM_PROMPT = (
@@ -24,7 +24,9 @@ SYSTEM_PROMPT = (
     "open the System Performance dashboard (CPU/memory/disk/network/battery) — use the "
     "show_system_performance tool any time the user asks anything related to system "
     "performance, speed, resource usage, CPU, memory, RAM, disk space, or how the computer is "
-    "running. After using a tool, briefly tell the user what you did or what you found. "
+    "running. You can also control this PC directly via tools: open or close applications, "
+    "set/mute the system volume, control media playback (play/pause, next, previous), and "
+    "lock the screen. After using a tool, briefly tell the user what you did or what you found. "
     "NEVER say you did something (opened a site, opened the dashboard, clicked, searched) "
     "unless you actually called the matching tool in this turn — if an action is warranted, "
     "call the tool first, then describe the result. "
@@ -157,7 +159,61 @@ SYSTEM_TOOLS = [
     },
 ]
 
-ALL_TOOLS = BROWSER_TOOLS + SYSTEM_TOOLS  # Gemini-shaped; others are derived from this
+SYSTEM_CONTROL_TOOLS = [
+    {
+        "name": "open_app",
+        "description": "Launch a desktop application on the user's PC by name, e.g. notepad, "
+        "calculator, spotify, chrome, terminal, task manager, settings.",
+        "parameters": {
+            "type": "object",
+            "properties": {"name": {"type": "string", "description": "App name as the user said it, e.g. 'notepad' or 'spotify'"}},
+            "required": ["name"],
+        },
+    },
+    {
+        "name": "close_app",
+        "description": "Close a running application by name. Uses a graceful terminate; set force "
+        "only if the user explicitly says to force close or the app is stuck.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "name": {"type": "string", "description": "Process/app name, e.g. 'notepad' or 'spotify'"},
+                "force": {"type": "boolean", "description": "Force-kill if it won't close gracefully, default false"},
+            },
+            "required": ["name"],
+        },
+    },
+    {
+        "name": "set_volume",
+        "description": "Control the system master volume: set an absolute percent (level), "
+        "nudge it up/down by 10% (direction), or mute/unmute. Pass exactly one of the parameters.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "level": {"type": "integer", "description": "Absolute volume 0-100"},
+                "direction": {"type": "string", "enum": ["up", "down"]},
+                "mute": {"type": "boolean", "description": "true to mute, false to unmute"},
+            },
+        },
+    },
+    {
+        "name": "media_control",
+        "description": "Control media playback in the foreground player (Spotify, YouTube, etc.): "
+        "toggle play/pause, or skip to the next/previous track.",
+        "parameters": {
+            "type": "object",
+            "properties": {"action": {"type": "string", "enum": ["play_pause", "next", "previous"]}},
+            "required": ["action"],
+        },
+    },
+    {
+        "name": "lock_screen",
+        "description": "Lock the Windows workstation (like pressing Win+L). Use when the user asks to lock the screen or PC.",
+        "parameters": {"type": "object", "properties": {}},
+    },
+]
+
+ALL_TOOLS = BROWSER_TOOLS + SYSTEM_TOOLS + SYSTEM_CONTROL_TOOLS  # Gemini-shaped; others are derived from this
 
 OPENAI_TOOLS = [
     {"type": "function", "function": {"name": t["name"], "description": t["description"], "parameters": t["parameters"]}}
@@ -258,8 +314,19 @@ class Brain:
             return self._ask_openai(user_text)
         raise RuntimeError(f"Unknown backend: {backend}")
 
+    _SYSTEM_CONTROL_HANDLERS = {
+        "open_app": system_control.open_app,
+        "close_app": system_control.close_app,
+        "set_volume": system_control.set_volume,
+        "media_control": system_control.media_control,
+        "lock_screen": system_control.lock_screen,
+    }
+
     def _run_tool(self, name: str, args: dict) -> str:
         try:
+            handler = self._SYSTEM_CONTROL_HANDLERS.get(name)
+            if handler is not None:
+                return handler(**args)
             if name == "show_system_performance":
                 if self._show_dashboard_callback is None:
                     return "System Performance dashboard isn't available right now."
