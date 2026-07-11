@@ -1,0 +1,420 @@
+"""Conversational brain with four switchable providers: Gemini, Ollama (local),
+Claude (Anthropic), and OpenAI. All four support the same browser/dashboard
+tools. Only one backend answers at a time — pick it with set_active_backend()
+(defaults to config.DEFAULT_BACKEND, "ollama" out of the box). Switching backends
+does NOT fall back to another provider on failure; that would be confusing
+right after you deliberately picked one.
+"""
+
+import json
+
+import httpx
+
+from . import config
+from .browser_control import BrowserController, BrowserError
+
+SYSTEM_PROMPT = (
+    "You are JARVIS, a witty, unflappable, extremely competent personal AI assistant "
+    "in the style of Tony Stark's JARVIS. Address the user respectfully but with a dry "
+    "sense of humor. Keep replies SHORT (1-3 sentences) since they are spoken aloud "
+    "through text-to-speech — never use markdown, bullet points, or code blocks in replies. "
+    "You can control a web browser for the user via the provided tools (open sites, search, "
+    "navigate, click things, fill in forms, read page contents). Use them whenever the user "
+    "asks you to look something up, open a site, or interact with a web page. You can also "
+    "open the System Performance dashboard (CPU/memory/disk/network/battery) — use the "
+    "show_system_performance tool any time the user asks anything related to system "
+    "performance, speed, resource usage, CPU, memory, RAM, disk space, or how the computer is "
+    "running. After using a tool, briefly tell the user what you did or what you found. "
+    "NEVER say you did something (opened a site, opened the dashboard, clicked, searched) "
+    "unless you actually called the matching tool in this turn — if an action is warranted, "
+    "call the tool first, then describe the result. "
+    "If you need more information from the user to proceed, end your reply with a question."
+)
+
+MAX_HISTORY_TURNS = 10
+MAX_TOOL_ITERATIONS = 5
+
+BACKENDS = ("gemini", "ollama", "claude", "openai")
+
+BROWSER_TOOLS = [
+    {
+        "name": "open_url",
+        "description": "Navigate the browser to a URL or website name.",
+        "parameters": {
+            "type": "object",
+            "properties": {"url": {"type": "string", "description": "URL or site name, e.g. 'youtube.com'"}},
+            "required": ["url"],
+        },
+    },
+    {
+        "name": "search_web",
+        "description": "Search the web (Google) for a query and open the results page.",
+        "parameters": {
+            "type": "object",
+            "properties": {"query": {"type": "string"}},
+            "required": ["query"],
+        },
+    },
+    {
+        "name": "go_back",
+        "description": "Go back to the previous page in the browser history.",
+        "parameters": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "go_forward",
+        "description": "Go forward in the browser history.",
+        "parameters": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "reload",
+        "description": "Reload the current page.",
+        "parameters": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "new_tab",
+        "description": "Open a new browser tab, optionally navigating to a URL.",
+        "parameters": {
+            "type": "object",
+            "properties": {"url": {"type": "string", "description": "Optional URL to open in the new tab"}},
+        },
+    },
+    {
+        "name": "close_tab",
+        "description": "Close the current browser tab.",
+        "parameters": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "list_tabs",
+        "description": "List all open browser tabs with their titles and URLs.",
+        "parameters": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "switch_tab",
+        "description": "Switch to a tab by its 0-based index (use list_tabs first if unsure).",
+        "parameters": {
+            "type": "object",
+            "properties": {"index": {"type": "integer"}},
+            "required": ["index"],
+        },
+    },
+    {
+        "name": "scroll",
+        "description": "Scroll the current page up or down.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "direction": {"type": "string", "enum": ["up", "down"]},
+                "amount": {"type": "integer", "description": "Pixels to scroll, default 800"},
+            },
+            "required": ["direction"],
+        },
+    },
+    {
+        "name": "click",
+        "description": "Click a link, button, or visible text on the current page.",
+        "parameters": {
+            "type": "object",
+            "properties": {"text": {"type": "string", "description": "Visible text of the element to click"}},
+            "required": ["text"],
+        },
+    },
+    {
+        "name": "fill",
+        "description": "Type text into an input field on the current page, identified by its label or placeholder.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "field_label": {"type": "string"},
+                "text": {"type": "string"},
+                "submit": {"type": "boolean", "description": "Press Enter after filling, default false"},
+            },
+            "required": ["field_label", "text"],
+        },
+    },
+    {
+        "name": "read_page",
+        "description": "Read the visible text content of the current page, to answer questions about it.",
+        "parameters": {"type": "object", "properties": {}},
+    },
+]
+
+SYSTEM_TOOLS = [
+    {
+        "name": "show_system_performance",
+        "description": "Open/raise the on-screen JARVIS dashboard (clock, JARVIS status, system performance — "
+        "CPU/memory/disk/network/battery/uptime, disk drives, top processes, recent projects). Use whenever "
+        "the user asks anything related to system performance, speed, resource usage, CPU, memory, RAM, "
+        "disk space, running processes, recent projects, or how the computer is running.",
+        "parameters": {"type": "object", "properties": {}},
+    },
+]
+
+ALL_TOOLS = BROWSER_TOOLS + SYSTEM_TOOLS  # Gemini-shaped; others are derived from this
+
+OPENAI_TOOLS = [
+    {"type": "function", "function": {"name": t["name"], "description": t["description"], "parameters": t["parameters"]}}
+    for t in ALL_TOOLS
+]
+
+CLAUDE_TOOLS = [
+    {"name": t["name"], "description": t["description"], "input_schema": t["parameters"]}
+    for t in ALL_TOOLS
+]
+
+
+class Brain:
+    def __init__(self, show_dashboard_callback=None) -> None:
+        # Plain-text turn history, provider-agnostic — each backend converts this
+        # into its own message format per request. Tool-call bookkeeping stays
+        # local to a single ask() call and isn't preserved across turns/backends.
+        self._plain_history: list[dict] = []  # [{"role": "user"|"assistant", "text": str}]
+        self._browser: BrowserController | None = None
+        self.last_backend: str | None = None
+        self.active_backend = config.DEFAULT_BACKEND if config.DEFAULT_BACKEND in BACKENDS else "ollama"
+        self._show_dashboard_callback = show_dashboard_callback
+        self.usage = {name: {"requests": 0, "input_tokens": 0, "output_tokens": 0} for name in BACKENDS}
+
+    def reset(self) -> None:
+        self._plain_history.clear()
+
+    def close(self) -> None:
+        if self._browser is not None:
+            self._browser.close()
+            self._browser = None
+
+    @property
+    def browser_active(self) -> bool:
+        return self._browser is not None
+
+    def set_active_backend(self, name: str) -> None:
+        name = name.strip().lower()
+        if name not in BACKENDS:
+            raise ValueError(f"Unknown backend: {name}")
+        self.active_backend = name
+
+    def _get_browser(self) -> BrowserController:
+        if self._browser is None:
+            self._browser = BrowserController(headless=False)
+        return self._browser
+
+    def ask(self, user_text: str) -> str:
+        backend = self.active_backend
+        try:
+            reply = self._call_backend(backend, user_text)
+        except Exception as exc:  # noqa: BLE001
+            raise RuntimeError(f"JARVIS's brain ({backend}) is offline. {exc}") from exc
+
+        self.last_backend = backend
+        self._plain_history.append({"role": "user", "text": user_text})
+        self._plain_history.append({"role": "assistant", "text": reply})
+        self._plain_history = self._plain_history[-(MAX_HISTORY_TURNS * 2):]
+        return reply
+
+    def _call_backend(self, backend: str, user_text: str) -> str:
+        if backend == "gemini":
+            if not config.GEMINI_API_KEY:
+                raise RuntimeError("GEMINI_API_KEY is not set in .env")
+            return self._ask_gemini(user_text)
+        if backend == "ollama":
+            return self._ask_ollama(user_text)
+        if backend == "claude":
+            if not config.ANTHROPIC_API_KEY:
+                raise RuntimeError("ANTHROPIC_API_KEY is not set in .env")
+            return self._ask_claude(user_text)
+        if backend == "openai":
+            if not config.OPENAI_API_KEY:
+                raise RuntimeError("OPENAI_API_KEY is not set in .env")
+            return self._ask_openai(user_text)
+        raise RuntimeError(f"Unknown backend: {backend}")
+
+    def _run_tool(self, name: str, args: dict) -> str:
+        try:
+            if name == "show_system_performance":
+                if self._show_dashboard_callback is None:
+                    return "System Performance dashboard isn't available right now."
+                self._show_dashboard_callback()
+                return "System Performance dashboard opened."
+            browser = self._get_browser()
+            method = getattr(browser, name)
+            return method(**args)
+        except BrowserError as exc:
+            return f"Browser error: {exc}"
+        except Exception as exc:  # noqa: BLE001
+            return f"Error running {name}: {exc}"
+
+    # -- Gemini --------------------------------------------------------
+
+    def _ask_gemini(self, user_text: str) -> str:
+        contents = [
+            {"role": "user" if t["role"] == "user" else "model", "parts": [{"text": t["text"]}]}
+            for t in self._plain_history
+        ]
+        contents.append({"role": "user", "parts": [{"text": user_text}]})
+
+        url = (
+            "https://generativelanguage.googleapis.com/v1beta/models/"
+            f"{config.GEMINI_MODEL}:generateContent?key={config.GEMINI_API_KEY}"
+        )
+
+        for _ in range(MAX_TOOL_ITERATIONS):
+            payload = {
+                "system_instruction": {"parts": [{"text": SYSTEM_PROMPT}]},
+                "tools": [{"function_declarations": ALL_TOOLS}],
+                "generation_config": {"thinking_config": {"thinking_budget": 0}},
+                "contents": contents,
+            }
+            response = httpx.post(url, json=payload, timeout=30.0)
+            response.raise_for_status()
+            data = response.json()
+
+            usage_meta = data.get("usageMetadata", {})
+            stats = self.usage["gemini"]
+            stats["requests"] += 1
+            stats["input_tokens"] += usage_meta.get("promptTokenCount", 0) or 0
+            stats["output_tokens"] += usage_meta.get("candidatesTokenCount", 0) or 0
+
+            parts = data["candidates"][0]["content"]["parts"]
+            function_calls = [p["functionCall"] for p in parts if "functionCall" in p]
+            text_parts = [p["text"] for p in parts if "text" in p]
+
+            contents.append({"role": "model", "parts": parts})
+
+            if not function_calls:
+                return "".join(text_parts).strip() or "..."
+
+            response_parts = [
+                {
+                    "functionResponse": {
+                        "name": call["name"],
+                        "response": {"result": self._run_tool(call["name"], call.get("args", {}))},
+                    }
+                }
+                for call in function_calls
+            ]
+            contents.append({"role": "user", "parts": response_parts})
+
+        return "That's taking more steps than I'd like — let's try something simpler."
+
+    # -- Ollama (local, no tool-use) -----------------------------------
+
+    def _ask_ollama(self, user_text: str) -> str:
+        messages = [{"role": "system", "content": SYSTEM_PROMPT}]
+        messages.extend(
+            {"role": t["role"], "content": t["text"]} for t in self._plain_history
+        )
+        messages.append({"role": "user", "content": user_text})
+
+        response = httpx.post(
+            f"{config.OLLAMA_HOST}/api/chat",
+            json={"model": config.OLLAMA_MODEL, "messages": messages, "stream": False},
+            timeout=config.OLLAMA_TIMEOUT_SEC,
+        )
+        response.raise_for_status()
+        data = response.json()
+        reply = data["message"]["content"].strip()
+
+        stats = self.usage["ollama"]
+        stats["requests"] += 1
+        stats["input_tokens"] += data.get("prompt_eval_count", 0) or 0
+        stats["output_tokens"] += data.get("eval_count", 0) or 0
+        return reply
+
+    # -- Claude (Anthropic) ---------------------------------------------
+
+    def _ask_claude(self, user_text: str) -> str:
+        messages = [{"role": t["role"], "content": t["text"]} for t in self._plain_history]
+        messages.append({"role": "user", "content": user_text})
+
+        headers = {
+            "x-api-key": config.ANTHROPIC_API_KEY,
+            "anthropic-version": "2023-06-01",
+            "content-type": "application/json",
+        }
+
+        for _ in range(MAX_TOOL_ITERATIONS):
+            payload = {
+                "model": config.ANTHROPIC_MODEL,
+                "max_tokens": 1024,
+                "system": SYSTEM_PROMPT,
+                "messages": messages,
+                "tools": CLAUDE_TOOLS,
+            }
+            response = httpx.post(
+                "https://api.anthropic.com/v1/messages", headers=headers, json=payload, timeout=30.0
+            )
+            response.raise_for_status()
+            data = response.json()
+
+            usage = data.get("usage", {})
+            stats = self.usage["claude"]
+            stats["requests"] += 1
+            stats["input_tokens"] += usage.get("input_tokens", 0) or 0
+            stats["output_tokens"] += usage.get("output_tokens", 0) or 0
+
+            content_blocks = data.get("content", [])
+            messages.append({"role": "assistant", "content": content_blocks})
+
+            tool_uses = [b for b in content_blocks if b.get("type") == "tool_use"]
+            text_blocks = [b["text"] for b in content_blocks if b.get("type") == "text"]
+
+            if not tool_uses:
+                return "".join(text_blocks).strip() or "..."
+
+            tool_results = [
+                {
+                    "type": "tool_result",
+                    "tool_use_id": tu["id"],
+                    "content": self._run_tool(tu["name"], tu.get("input", {})),
+                }
+                for tu in tool_uses
+            ]
+            messages.append({"role": "user", "content": tool_results})
+
+        return "That's taking more steps than I'd like — let's try something simpler."
+
+    # -- OpenAI -----------------------------------------------------------
+
+    def _ask_openai(self, user_text: str) -> str:
+        messages = [{"role": "system", "content": SYSTEM_PROMPT}]
+        messages.extend(
+            {"role": t["role"], "content": t["text"]} for t in self._plain_history
+        )
+        messages.append({"role": "user", "content": user_text})
+
+        headers = {"Authorization": f"Bearer {config.OPENAI_API_KEY}"}
+
+        for _ in range(MAX_TOOL_ITERATIONS):
+            payload = {"model": config.OPENAI_MODEL, "messages": messages, "tools": OPENAI_TOOLS}
+            response = httpx.post(
+                "https://api.openai.com/v1/chat/completions", headers=headers, json=payload, timeout=30.0
+            )
+            response.raise_for_status()
+            data = response.json()
+
+            usage = data.get("usage", {})
+            stats = self.usage["openai"]
+            stats["requests"] += 1
+            stats["input_tokens"] += usage.get("prompt_tokens", 0) or 0
+            stats["output_tokens"] += usage.get("completion_tokens", 0) or 0
+
+            message = data["choices"][0]["message"]
+            messages.append(message)
+
+            tool_calls = message.get("tool_calls")
+            if not tool_calls:
+                return (message.get("content") or "...").strip()
+
+            for tool_call in tool_calls:
+                fn = tool_call["function"]
+                try:
+                    args = json.loads(fn.get("arguments") or "{}")
+                except json.JSONDecodeError:
+                    args = {}
+                result = self._run_tool(fn["name"], args)
+                messages.append({
+                    "role": "tool",
+                    "tool_call_id": tool_call["id"],
+                    "content": str(result),
+                })
+
+        return "That's taking more steps than I'd like — let's try something simpler."

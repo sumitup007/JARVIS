@@ -1,0 +1,390 @@
+"""JARVIS HUD dashboard: an HTML/CSS/JS panel (jarvis/web/dashboard.html)
+hosted in a QWebEngineView, fed real data from Python via runJavaScript.
+"""
+
+import datetime
+import json
+import os
+import subprocess
+import time
+from pathlib import Path
+
+import psutil
+from PyQt6.QtCore import QObject, Qt, QTimer, QUrl, pyqtSignal, pyqtSlot
+from PyQt6.QtWebChannel import QWebChannel
+from PyQt6.QtWebEngineWidgets import QWebEngineView
+from PyQt6.QtWidgets import QVBoxLayout, QWidget
+
+from . import ai_usage, config, weather
+
+HTML_PATH = Path(__file__).resolve().parent / "web" / "dashboard.html"
+
+FAST_REFRESH_MS = 1000  # clock, CPU/mem/disk(C:)/net
+SLOW_REFRESH_MS = 4000  # top processes, projects, subsystems
+OPENAI_USAGE_REFRESH_MS = 30000  # external network call — don't hammer it
+WEATHER_REFRESH_MS = 15 * 60 * 1000  # weather doesn't change fast; avoid hammering the API
+
+
+def _gb(num_bytes: float) -> float:
+    return num_bytes / (1024**3)
+
+
+def _gpu_stats() -> dict | None:
+    try:
+        res = subprocess.run(
+            [
+                "nvidia-smi",
+                "--query-gpu=utilization.gpu,temperature.gpu,memory.used,memory.total",
+                "--format=csv,noheader,nounits",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=1,
+            check=True,
+        )
+        parts = [p.strip() for p in res.stdout.strip().split(",")]
+        if len(parts) == 4:
+            return {
+                "gpu_util": float(parts[0]),
+                "gpu_temp": float(parts[1]),
+                "gpu_mem_used": float(parts[2]),
+                "gpu_mem_total": float(parts[3]),
+            }
+    except Exception:
+        pass
+    return None
+
+
+class DashboardBridge(QObject):
+    """Exposed to the page's JS as `window.jarvisBridge` via QWebChannel."""
+
+    reply_ready = pyqtSignal(str)
+    transcript_ready = pyqtSignal(str)
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self.command_handler = None  # set by main.py once the brain exists
+        self.backend_handler = None  # set by main.py once the brain exists
+
+    @pyqtSlot(str)
+    def submit_command(self, text: str) -> None:
+        if self.command_handler is None:
+            self.reply_ready.emit("JARVIS isn't ready yet.")
+            return
+        self.command_handler(text)
+
+    @pyqtSlot(str)
+    def set_backend(self, name: str) -> None:
+        if self.backend_handler is None:
+            self.reply_ready.emit("JARVIS isn't ready yet.")
+            return
+        self.backend_handler(name)
+
+
+class SystemDashboard(QWidget):
+    open_requested = pyqtSignal()
+    visibility_changed = pyqtSignal(bool)
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setWindowTitle("JARVIS — Dashboard")
+        self.setWindowFlags(Qt.WindowType.Window)  # NOT always-on-top
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        self._view = QWebEngineView()
+        layout.addWidget(self._view)
+
+        self.bridge = DashboardBridge(self)
+        self._channel = QWebChannel(self)
+        self._channel.registerObject("bridge", self.bridge)
+        self._view.page().setWebChannel(self._channel)
+        self._view.load(QUrl.fromLocalFile(str(HTML_PATH)))
+
+        self._brain = None
+        self._voice_activation = None
+        self._jarvis_state = "idle"
+        self._last_backend = "—"
+        self._last_activation = "—"
+        self._last_error: str | None = None
+
+        self._prev_net = psutil.net_io_counters()
+        self._prev_net_time = time.time()
+        self._proc_cache: dict[int, psutil.Process] = {}
+        self._openai_usage_cache = {"available": False, "note": "not checked yet"}
+        self._weather_cache = {"available": False, "note": "not checked yet"}
+
+        self.open_requested.connect(self._show_and_raise)
+
+        self._fast_timer = QTimer(self)
+        self._fast_timer.timeout.connect(self._push_update)
+        self._fast_timer.start(FAST_REFRESH_MS)
+
+        self._openai_timer = QTimer(self)
+        self._openai_timer.timeout.connect(self._refresh_openai_usage)
+        self._openai_timer.start(OPENAI_USAGE_REFRESH_MS)
+        self._refresh_openai_usage()
+
+        self._weather_timer = QTimer(self)
+        self._weather_timer.timeout.connect(self._refresh_weather)
+        self._weather_timer.start(WEATHER_REFRESH_MS)
+        self._refresh_weather()
+
+        self._slow_tick_counter = 0
+
+    def attach(self, brain, voice_activation) -> None:
+        """Wire in the live Brain/VoiceActivationListener for status widgets."""
+        self._brain = brain
+        self._voice_activation = voice_activation
+
+    def request_open(self) -> None:
+        """Thread-safe: call from any thread to show/raise the dashboard."""
+        self.open_requested.emit()
+
+    def _show_and_raise(self) -> None:
+        self.showMaximized()
+        self.raise_()
+        self.activateWindow()
+
+    def showEvent(self, event) -> None:  # noqa: N802, ANN001
+        super().showEvent(event)
+        self.visibility_changed.emit(True)
+
+    def hideEvent(self, event) -> None:  # noqa: N802, ANN001
+        super().hideEvent(event)
+        self.visibility_changed.emit(False)
+
+    # -- JARVIS status, pushed in from main.py (main thread only) -----------
+
+    def set_jarvis_state(self, state: str) -> None:
+        self._jarvis_state = state
+
+    def set_last_backend(self, backend: str) -> None:
+        self._last_backend = backend
+
+    def set_last_activation(self, method: str) -> None:
+        self._last_activation = method
+
+    def set_last_error(self, message: str | None) -> None:
+        self._last_error = message
+
+    def set_live_transcript(self, text: str) -> None:
+        """Mirror in-progress speech recognition into the command line's input box."""
+        script = f"var el = document.getElementById('cmd-input'); if (el) el.value = {json.dumps(text)};"
+        self._view.page().runJavaScript(script)
+
+    def push_transcript(self, text: str) -> None:
+        """Log what the user said (voice turn) into the command line's reply feed."""
+        self.set_live_transcript("")
+        self.bridge.transcript_ready.emit(text)
+
+    # -- Data gathering ---------------------------------------------------
+
+    def _refresh_openai_usage(self) -> None:
+        self._openai_usage_cache = ai_usage.fetch_openai_usage()
+
+    def _refresh_weather(self) -> None:
+        self._weather_cache = weather.fetch_weather()
+
+    def _push_update(self) -> None:
+        self._slow_tick_counter += 1
+        do_slow = self._slow_tick_counter % (SLOW_REFRESH_MS // FAST_REFRESH_MS) == 0
+
+        now = datetime.datetime.now()
+        now_t = time.time()
+
+        cpu = psutil.cpu_percent(interval=None)
+        vm = psutil.virtual_memory()
+        du = psutil.disk_usage("C:\\")
+
+        net = psutil.net_io_counters()
+        elapsed = max(now_t - self._prev_net_time, 0.001)
+        up_kbps = (net.bytes_sent - self._prev_net.bytes_sent) / elapsed / 1024
+        down_kbps = (net.bytes_recv - self._prev_net.bytes_recv) / elapsed / 1024
+        self._prev_net, self._prev_net_time = net, now_t
+
+        gpu = _gpu_stats()
+        data = {
+            "date": now.strftime("%A, %B %d %Y").upper(),
+            "time": now.strftime("%I:%M %p"),
+            "cpu_pct": cpu,
+            "mem_pct": vm.percent,
+            "disk_pct": du.percent,
+            "net_up": up_kbps,
+            "net_down": down_kbps,
+            "gpu_util": gpu["gpu_util"] if gpu else 0,
+            "gpu_temp": gpu["gpu_temp"] if gpu else 0,
+            "gpu_mem_used": gpu["gpu_mem_used"] if gpu else 0,
+            "gpu_mem_total": gpu["gpu_mem_total"] if gpu else 0,
+            "gpu_available": gpu is not None,
+            "jarvis_state": self._jarvis_state,
+            "last_activation": self._last_activation,
+            "last_backend": self._last_backend,
+            "last_error": self._last_error,
+            "usage": self._usage_rows(),
+            "weather": self._weather_cache,
+        }
+
+        if do_slow:
+            data["processes"] = self._top_processes()
+            data["projects"] = self._recent_projects()
+            data["subsystems"] = self._subsystems()
+        else:
+            data["processes"] = None
+            data["projects"] = None
+            data["subsystems"] = None
+
+        # Keep last-known lists on fast ticks (avoid clobbering with None in JS).
+        script = (
+            "(function(d){"
+            "if(d.processes===null) delete d.processes;"
+            "if(d.projects===null) delete d.projects;"
+            "if(d.subsystems===null) delete d.subsystems;"
+            "window.__jarvisLast = Object.assign(window.__jarvisLast || {}, d);"
+            "window.updateDashboard(window.__jarvisLast);"
+            f"}})({json.dumps(data)});"
+        )
+        self._view.page().runJavaScript(script)
+
+    def _usage_rows(self) -> list[dict]:
+        if self._brain is None:
+            return [
+                {"name": name.upper(), "backend": name, "available": False, "clickable": False,
+                 "active": False, "note": "not initialized"}
+                for name in ("gemini", "ollama", "claude", "openai")
+            ]
+
+        key_configured = {
+            "gemini": bool(config.GEMINI_API_KEY),
+            "ollama": True,  # local, no key required
+            "claude": bool(config.ANTHROPIC_API_KEY),
+            "openai": bool(config.OPENAI_API_KEY),
+        }
+
+        rows = []
+        for backend in ("gemini", "ollama", "claude", "openai"):
+            stats = self._brain.usage[backend]
+            total = stats["input_tokens"] + stats["output_tokens"]
+            configured = key_configured[backend]
+            active = self._brain.active_backend == backend
+
+            row = {
+                "name": backend.upper(),
+                "backend": backend,
+                "clickable": configured,
+                "active": active,
+            }
+            if stats["requests"] > 0:
+                row.update({
+                    "available": True,
+                    "figure": f"{stats['requests']} req · {total:,} tok",
+                    "pct": min(100, total / 200),
+                })
+            else:
+                row.update({
+                    "available": False,
+                    "note": "no requests yet this session" if configured else "no API key set in .env",
+                })
+            rows.append(row)
+
+        openai_org = self._openai_usage_cache
+        if openai_org.get("available"):
+            for row in rows:
+                if row["backend"] == "openai" and row["available"]:
+                    row["figure"] += f" · org today: {openai_org.get('total_tokens', 0):,} tok"
+
+        return rows
+
+    def _subsystems(self) -> list[dict]:
+        browser_status = "STANDBY"
+        if self._brain is not None and self._brain.browser_active:
+            browser_status = "ONLINE"
+
+        voice_status = "ONLINE"
+        if self._voice_activation is not None and not self._voice_activation.is_listening:
+            voice_status = "BUSY"
+
+        busy = self._jarvis_state not in ("idle", "error")
+        return [
+            {"title": "Speech Recognition (Vosk)", "sub": "offline STT", "status": "ONLINE"},
+            {"title": "Text-to-Speech", "sub": "edge-tts / SAPI5 fallback", "status": "ONLINE"},
+            {"title": "Browser Control", "sub": "Playwright / Chromium", "status": browser_status},
+            {"title": "Voice Activation", "sub": "clap + \"hey jarvis\"", "status": voice_status},
+            {"title": "Conversation", "sub": "current turn", "status": "BUSY" if busy else "ONLINE"},
+        ]
+
+    def _top_processes(self) -> list[dict]:
+        current_pids = set(psutil.pids())
+        for pid in list(self._proc_cache):
+            if pid not in current_pids:
+                del self._proc_cache[pid]
+        for pid in current_pids:
+            if pid not in self._proc_cache:
+                try:
+                    proc = psutil.Process(pid)
+                    proc.cpu_percent(None)
+                    self._proc_cache[pid] = proc
+                except (psutil.NoSuchProcess, psutil.AccessDenied):
+                    continue
+
+        rows = []
+        for proc in self._proc_cache.values():
+            try:
+                cpu = proc.cpu_percent(None)
+                mem = proc.memory_percent()
+                name = proc.name()
+            except (psutil.NoSuchProcess, psutil.AccessDenied):
+                continue
+            rows.append((cpu, mem, name))
+
+        rows.sort(key=lambda r: r[0], reverse=True)
+        return [
+            {"title": name, "sub": f"{mem:.1f}% memory", "right": f"{cpu:.0f}%"}
+            for cpu, mem, name in rows[:6]
+        ]
+
+    def _recent_projects(self) -> list[dict]:
+        root = config.PROJECTS_ROOT
+        if not os.path.isdir(root):
+            return [{"title": "(no folder found)", "sub": root}]
+        try:
+            entries = [e for e in os.scandir(root) if e.is_dir() and not e.name.startswith(".")]
+        except OSError:
+            return [{"title": "(couldn't read projects folder)"}]
+
+        entries.sort(key=lambda e: e.stat().st_mtime, reverse=True)
+        return [
+            {"title": entry.name, "sub": self._git_status(entry.path)}
+            for entry in entries[:3]
+        ]
+
+    def _git_status(self, path: str) -> str:
+        if not os.path.isdir(os.path.join(path, ".git")):
+            age = time.time() - os.path.getmtime(path)
+            return f"not a git repo · modified {_format_duration(age)} ago"
+        try:
+            branch = subprocess.run(
+                ["git", "-C", path, "branch", "--show-current"],
+                capture_output=True, text=True, timeout=3,
+            ).stdout.strip()
+            porcelain = subprocess.run(
+                ["git", "-C", path, "status", "--porcelain"],
+                capture_output=True, text=True, timeout=3,
+            ).stdout
+            dirty = bool(porcelain.strip())
+            return f"{branch or '(detached HEAD)'} · {'uncommitted changes' if dirty else 'clean'}"
+        except (subprocess.SubprocessError, OSError):
+            return "git status unavailable"
+
+
+def _format_duration(seconds: float) -> str:
+    seconds = int(seconds)
+    days, seconds = divmod(seconds, 86400)
+    hours, seconds = divmod(seconds, 3600)
+    minutes, _ = divmod(seconds, 60)
+    parts = []
+    if days:
+        parts.append(f"{days}d")
+    parts.append(f"{hours}h")
+    parts.append(f"{minutes}m")
+    return " ".join(parts)

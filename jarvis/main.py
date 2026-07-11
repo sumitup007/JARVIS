@@ -1,0 +1,153 @@
+"""Entry point: floating JARVIS icon, click / clap-twice / "hey jarvis" to talk."""
+
+import sys
+
+from PyQt6.QtWidgets import QApplication
+
+from .brain import Brain
+from .conversation_worker import ConversationWorker, TextCommandWorker
+from .dashboard import SystemDashboard
+from .overlay import JarvisOverlay
+from .voice_activation import VoiceActivationListener
+
+DEFAULT_TOOLTIP = 'JARVIS — click to talk, double-clap or "hey jarvis" also works'
+
+
+class JarvisApp:
+    def __init__(self) -> None:
+        self.app = QApplication(sys.argv)
+        # Closing the dashboard (or any incidental window) must not kill JARVIS —
+        # only the explicit "Quit JARVIS" menu action should.
+        self.app.setQuitOnLastWindowClosed(False)
+
+        self.overlay = JarvisOverlay()
+        self.voice_activation = VoiceActivationListener()
+        self.dashboard = SystemDashboard()
+        self.brain = Brain(show_dashboard_callback=self.dashboard.request_open)
+        self.dashboard.attach(brain=self.brain, voice_activation=self.voice_activation)
+        self.dashboard.bridge.command_handler = self._handle_dashboard_command
+        self.dashboard.bridge.backend_handler = self._handle_backend_switch
+        self.worker: ConversationWorker | None = None
+        self.text_worker: TextCommandWorker | None = None
+        self._jarvis_state = "idle"
+        self._dashboard_visible = False
+
+        self.overlay.activated.connect(self.start_turn)
+        self.overlay.quit_requested.connect(self.app.quit)
+        self.overlay.dashboard_requested.connect(self.dashboard.request_open)
+        self.voice_activation.activation_requested.connect(self.start_turn)
+        self.voice_activation.error.connect(self._on_activation_error)
+        self.dashboard.visibility_changed.connect(self._on_dashboard_visibility_changed)
+        self.app.aboutToQuit.connect(self.brain.close)
+
+    def _is_busy(self) -> bool:
+        return (self.worker is not None and self.worker.isRunning()) or (
+            self.text_worker is not None and self.text_worker.isRunning()
+        )
+
+    def start_turn(self, *args) -> None:
+        if self._is_busy():
+            return
+
+        activation_method = args[0] if args else "click"
+        self.dashboard.set_last_activation(activation_method)
+
+        self.voice_activation.suspend()
+
+        self.worker = ConversationWorker(self.brain, activation_method)
+        self.worker.state_changed.connect(self._on_state_changed)
+        self.worker.partial_transcript.connect(self.dashboard.set_live_transcript)
+        self.worker.transcript_ready.connect(self._on_voice_transcript)
+        self.worker.reply_ready.connect(self._on_reply_ready)
+        self.worker.error.connect(self._on_turn_error)
+        self.worker.finished_turn.connect(self._on_turn_finished)
+        self.worker.start()
+
+    def _on_turn_finished(self) -> None:
+        self.voice_activation.resume()
+
+    def _on_state_changed(self, state: str) -> None:
+        self._jarvis_state = state
+        self.overlay.set_state(state)
+        self.dashboard.set_jarvis_state(state)
+        self._update_overlay_visibility()
+
+    def _on_dashboard_visibility_changed(self, visible: bool) -> None:
+        self._dashboard_visible = visible
+        self._update_overlay_visibility()
+
+    def _update_overlay_visibility(self) -> None:
+        should_show = self._jarvis_state != "idle" and not self._dashboard_visible
+        if should_show:
+            self.overlay.show()
+        else:
+            self.overlay.hide()
+
+    def _on_voice_transcript(self, text: str) -> None:
+        print(f"You said: {text}")
+        self.dashboard.push_transcript(text)
+
+    def _on_reply_ready(self, reply: str) -> None:
+        print(f"JARVIS: {reply}")
+        self.overlay.setToolTip(DEFAULT_TOOLTIP)
+        self.dashboard.set_last_backend(self.brain.last_backend or "—")
+        self.dashboard.set_last_error(None)
+        self.dashboard.bridge.reply_ready.emit(reply)
+
+    def _on_turn_error(self, message: str) -> None:
+        print(f"[JARVIS error] {message}")
+        self._on_state_changed("error")
+        self.overlay.setToolTip(message)
+        self.dashboard.set_last_error(message)
+        self.dashboard.bridge.reply_ready.emit(f"⚠ {message}")
+
+    def _on_activation_error(self, message: str) -> None:
+        print(f"[Voice activation] {message}")
+
+    def _handle_dashboard_command(self, text: str) -> None:
+        if self._is_busy():
+            self.dashboard.bridge.reply_ready.emit("JARVIS is busy right now — try again in a moment.")
+            return
+
+        self.text_worker = TextCommandWorker(self.brain, text)
+        self.text_worker.reply_ready.connect(self._on_dashboard_reply)
+        self.text_worker.error.connect(self._on_dashboard_error)
+        self.text_worker.start()
+
+    def _on_dashboard_reply(self, reply: str) -> None:
+        self.dashboard.bridge.reply_ready.emit(reply)
+        self.dashboard.set_last_backend(self.brain.last_backend or "—")
+        self.dashboard.set_last_error(None)
+        self._on_state_changed("idle")
+
+    def _on_dashboard_error(self, message: str) -> None:
+        print(f"[JARVIS error] {message}")
+        self._on_state_changed("error")
+        self.overlay.setToolTip(message)
+        self.dashboard.set_last_error(message)
+        self.dashboard.bridge.reply_ready.emit(f"⚠ {message}")
+
+    def _handle_backend_switch(self, name: str) -> None:
+        try:
+            self.brain.set_active_backend(name)
+            print(f"[JARVIS] Switched active brain to: {name}")
+            self.dashboard.bridge.reply_ready.emit(f"Switched to {name.upper()}. Ask away.")
+        except ValueError as exc:
+            self.dashboard.bridge.reply_ready.emit(str(exc))
+
+    def run(self) -> int:
+        self._update_overlay_visibility()  # hidden at startup: idle + dashboard about to open
+        self.dashboard.request_open()
+        self.voice_activation.start()
+        print('JARVIS is running. Clap twice or say "hey jarvis" to talk (the orb only '
+              "appears while it's listening/thinking/speaking, and stays hidden while the "
+              "dashboard is open).")
+        return self.app.exec()
+
+
+def main() -> None:
+    sys.exit(JarvisApp().run())
+
+
+if __name__ == "__main__":
+    main()

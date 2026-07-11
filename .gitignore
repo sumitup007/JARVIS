@@ -1,0 +1,16 @@
+# Secrets — never commit API keys
+.env
+
+# Virtual environment
+.venv/
+
+# Python bytecode
+__pycache__/
+*.pyc
+
+# Large downloaded speech models
+jarvis/models/
+
+# Logs and editor state
+*.log
+.vscode/

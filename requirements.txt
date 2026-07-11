@@ -1,0 +1,13 @@
+PyQt6
+PyQt6-WebEngine
+sounddevice
+numpy
+pyttsx3
+pywin32
+vosk
+edge-tts
+playwright
+psutil
+httpx
+python-dotenv
+pip-system-certs

@@ -1,0 +1,65 @@
+import os
+from pathlib import Path
+
+from dotenv import load_dotenv
+
+load_dotenv(Path(__file__).resolve().parent.parent / ".env")
+
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
+GEMINI_MODEL = os.getenv("JARVIS_GEMINI_MODEL", "gemini-2.5-flash")
+
+OLLAMA_HOST = os.getenv("OLLAMA_HOST", "http://localhost:11434")
+OLLAMA_MODEL = os.getenv("JARVIS_OLLAMA_MODEL", "llama3.2:3b")
+# Generous default: large local models can take a while to load into memory on
+# the first call after Ollama starts (subsequent calls are much faster).
+OLLAMA_TIMEOUT_SEC = float(os.getenv("JARVIS_OLLAMA_TIMEOUT", "180"))
+
+ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY", "")
+ANTHROPIC_MODEL = os.getenv("JARVIS_ANTHROPIC_MODEL", "claude-sonnet-5")
+
+# Regular OpenAI API key, used to actually chat via OpenAI as a brain (separate
+# from OPENAI_ADMIN_KEY below, which is only for the usage-stats widget).
+OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "")
+OPENAI_MODEL = os.getenv("JARVIS_OPENAI_MODEL", "gpt-4o-mini")
+
+# Which brain answers by default, before you click a different one on the
+# dashboard: "ollama", "gemini", "claude", or "openai".
+DEFAULT_BACKEND = os.getenv("JARVIS_DEFAULT_BACKEND", "ollama").strip().lower()
+
+# Clap detection tuning
+CLAP_THRESHOLD = float(os.getenv("JARVIS_CLAP_THRESHOLD", "0.15"))
+CLAP_COOLDOWN_SEC = float(os.getenv("JARVIS_CLAP_COOLDOWN", "0.35"))
+CLAP_WINDOW_SEC = float(os.getenv("JARVIS_CLAP_WINDOW", "1.2"))
+CLAPS_REQUIRED = int(os.getenv("JARVIS_CLAPS_REQUIRED", "2"))
+
+WAKE_WORD = os.getenv("JARVIS_WAKE_WORD", "hey jarvis").strip().lower()  # empty disables
+
+TTS_VOICE_HINT = os.getenv("JARVIS_TTS_VOICE", "").strip().lower()  # e.g. "david", "zira"
+TTS_RATE = int(os.getenv("JARVIS_TTS_RATE", "180"))
+
+# Primary TTS: free edge-tts neural voice (natural-sounding English by default)
+EDGE_TTS_VOICE = os.getenv("JARVIS_EDGE_TTS_VOICE", "en-US-GuyNeural")
+
+# Offline speech-to-text (Vosk)
+VOSK_MODEL_PATH = Path(
+    os.getenv(
+        "JARVIS_VOSK_MODEL_PATH",
+        str(Path(__file__).resolve().parent / "models" / "vosk-model-small-en-us-0.15"),
+    )
+)
+VOSK_SAMPLE_RATE = int(os.getenv("JARVIS_VOSK_SAMPLE_RATE", "16000"))
+VOSK_VOICE_THRESHOLD = int(os.getenv("JARVIS_VOSK_VOICE_THRESHOLD", "150"))
+VOSK_LISTEN_TIMEOUT_SEC = float(os.getenv("JARVIS_VOSK_LISTEN_TIMEOUT", "8.0"))
+VOSK_SILENCE_TIMEOUT_SEC = float(os.getenv("JARVIS_VOSK_SILENCE_TIMEOUT", "1.5"))
+
+# Dashboard: folder to scan for the "recent projects" widget
+PROJECTS_ROOT = os.getenv("JARVIS_PROJECTS_ROOT", str(Path.home() / "code"))
+
+# Dashboard: optional OpenAI Admin key (sk-admin-...), used ONLY to display real
+# org-wide usage as a secondary figure on the OpenAI card (separate from the
+# regular OPENAI_API_KEY above, which is what JARVIS chats through).
+OPENAI_ADMIN_KEY = os.getenv("OPENAI_ADMIN_KEY", "")
+
+# Dashboard: weather widget. Location is guessed from your public IP (free,
+# no key). Units: "fahrenheit" or "celsius".
+WEATHER_UNITS = os.getenv("JARVIS_WEATHER_UNITS", "fahrenheit").strip().lower()

@@ -1,0 +1,2430 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>JARVIS Dashboard</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --bg: #090f1d;
+    --card-bg: rgba(15, 23, 42, 0.75);
+    --card-border: rgba(148, 163, 184, 0.12);
+    --card-shadow: 0 10px 30px rgba(0, 0, 0, 0.3), 0 1px 3px rgba(0, 0, 0, 0.2);
+    --card-shadow-hover: 0 20px 40px rgba(0, 0, 0, 0.5), 0 0 15px rgba(14, 165, 233, 0.05);
+    
+    --cyan: #0ea5e9;
+    --cyan-light: #38bdf8;
+    --cyan-glow: rgba(14, 165, 233, 0.25);
+    
+    --green: #10b981;
+    --green-glow: rgba(16, 185, 129, 0.25);
+    
+    --amber: #f59e0b;
+    --amber-glow: rgba(245, 158, 11, 0.25);
+    
+    --red: #ef4444;
+    --red-glow: rgba(239, 68, 68, 0.25);
+    
+    --text: #f8fafc;
+    --text-dim: #94a3b8;
+    --border-radius: 16px;
+    --transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+    
+    --font-sans: 'Plus Jakarta Sans', -apple-system, sans-serif;
+    --font-mono: 'JetBrains Mono', monospace;
+  }
+
+  * { box-sizing: border-box; }
+  
+  html, body {
+    margin: 0; padding: 0; width: 100%; min-height: 100vh;
+    background: radial-gradient(circle at 50% 0%, #0f172a 0%, var(--bg) 100%);
+    color: var(--text);
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    overflow-x: hidden;
+  }
+
+  /* Responsive Container */
+  .dashboard-container {
+    max-width: 1400px;
+    margin: 0 auto;
+    padding: 24px;
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
+    min-height: 100vh;
+  }
+
+  /* Navigation Bar */
+  .nav {
+    display: flex;
+    justify-content: center;
+    gap: 8px;
+    padding: 6px;
+    background: rgba(15, 23, 42, 0.75);
+    border: 1px solid var(--card-border);
+    border-radius: 24px;
+    max-width: 600px;
+    margin: 10px auto 0 auto;
+    box-shadow: var(--card-shadow);
+    backdrop-filter: blur(10px);
+  }
+  .nav-item {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 18px;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 1px;
+    color: var(--text-dim);
+    border-radius: 18px;
+    cursor: pointer;
+    transition: var(--transition);
+    text-transform: uppercase;
+  }
+  .nav-item:hover {
+    color: var(--cyan-light);
+    background: rgba(255, 255, 255, 0.03);
+  }
+  .nav-item.active {
+    color: var(--cyan-light);
+    background: var(--cyan-glow);
+  }
+  .nav-item .glyph {
+    font-size: 14px;
+  }
+
+  /* Tab Visibility */
+  .tab-content {
+    display: none;
+  }
+  .tab-content.active {
+    display: grid;
+  }
+
+  /* HOME Tab: Grid Layout */
+  .dashboard-grid-home {
+    display: grid;
+    grid-template-columns: 1fr;
+    grid-template-areas:
+      "core"
+      "console"
+      "directives"
+      "scratchpad"
+      "telemetry"
+      "focus";
+    gap: 20px;
+  }
+  @media (min-width: 720px) and (max-width: 1179px) {
+    .dashboard-grid-home {
+      grid-template-columns: 1fr 1fr;
+      grid-template-areas:
+        "core core"
+        "console console"
+        "directives telemetry"
+        "scratchpad focus";
+    }
+  }
+  @media (min-width: 1180px) {
+    .dashboard-grid-home {
+      grid-template-columns: 350px 1fr 350px;
+      grid-template-rows: auto 1fr;
+      grid-template-areas:
+        "directives core telemetry"
+        "scratchpad console focus";
+    }
+  }
+
+  /* SYSTEMS Tab: Grid Layout */
+  .dashboard-grid-systems {
+    grid-template-columns: 1fr;
+    gap: 20px;
+  }
+  @media (min-width: 720px) {
+    .dashboard-grid-systems {
+      grid-template-columns: 1fr 1fr;
+    }
+  }
+
+  /* ANALYTICS Tab: Grid Layout */
+  .dashboard-grid-analytics {
+    grid-template-columns: 1fr;
+    gap: 20px;
+  }
+  @media (min-width: 720px) {
+    .dashboard-grid-analytics {
+      grid-template-columns: 1fr 1fr;
+    }
+  }
+
+  /* ---------- Cards & Panels ---------- */
+  .card {
+    background: var(--card-bg);
+    border: 1px solid var(--card-border);
+    border-radius: var(--border-radius);
+    padding: 20px;
+    box-shadow: var(--card-shadow);
+    transition: var(--transition);
+    backdrop-filter: blur(10px);
+    display: flex;
+    flex-direction: column;
+  }
+  .card:hover {
+    box-shadow: var(--card-shadow-hover);
+    transform: translateY(-2px);
+  }
+
+  .card-title {
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 2px;
+    color: var(--text-dim);
+    text-transform: uppercase;
+    margin-bottom: 16px;
+  }
+
+  /* ---------- Top Bar ---------- */
+  .topbar {
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    padding: 14px 24px;
+  }
+  .logo-area {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+  .logo-icon {
+    width: 14px;
+    height: 14px;
+    border-radius: 4px;
+    background: var(--text-dim);
+    opacity: 0.8;
+  }
+  .logo-text {
+    font-size: 18px;
+    font-weight: 700;
+    letter-spacing: 6px;
+    color: var(--text);
+  }
+  .status-pill {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    background: rgba(30, 41, 59, 0.7);
+    border: 1px solid var(--card-border);
+    padding: 6px 14px;
+    border-radius: 20px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text-dim);
+    box-shadow: 0 2px 5px rgba(0,0,0,0.2);
+  }
+  .status-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--green);
+    box-shadow: 0 0 8px var(--green);
+    transition: var(--transition);
+  }
+  .status-dot.busy { background: var(--amber); box-shadow: 0 0 8px var(--amber); }
+  .status-dot.red { background: var(--red); box-shadow: 0 0 8px var(--red); }
+
+  /* ---------- Core Card (Good Evening, Time, Ring) ---------- */
+  .core-card {
+    grid-area: core;
+    align-items: center;
+    justify-content: center;
+    gap: 20px;
+    text-align: center;
+  }
+  .core-title {
+    font-size: 14px;
+    font-weight: 500;
+    color: var(--text-dim);
+    margin: 0;
+  }
+  .time-box {
+    font-family: var(--font-mono);
+    font-size: 32px;
+    font-weight: 600;
+    letter-spacing: 2px;
+    color: var(--text);
+    background: rgba(15, 23, 42, 0.6);
+    border: 1px solid var(--card-border);
+    padding: 12px 28px;
+    border-radius: 12px;
+    box-shadow: 0 4px 6px -1px rgba(0,0,0,0.2);
+    display: inline-block;
+  }
+  .weather-line {
+    font-size: 13px;
+    color: var(--text-dim);
+    letter-spacing: 0.5px;
+  }
+  .weather-line .weather-icon {
+    font-size: 15px;
+    margin-right: 4px;
+  }
+  
+  /* State Ring */
+  .state-ring-wrap {
+    position: relative;
+    width: 140px;
+    height: 140px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .state-ring-svg {
+    transform: rotate(-90deg);
+    width: 100%;
+    height: 100%;
+  }
+  .state-ring-bg {
+    fill: none;
+    stroke: rgba(255, 255, 255, 0.05);
+    stroke-width: 4;
+  }
+  .state-ring-active {
+    fill: none;
+    stroke: var(--cyan);
+    stroke-width: 4;
+    stroke-linecap: round;
+    stroke-dasharray: 251.2;
+    stroke-dashoffset: 80;
+    transform-origin: center;
+    transition: stroke 0.5s ease, stroke-dashoffset 0.5s ease;
+  }
+  .ring-content {
+    position: absolute;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+  }
+  .ring-text {
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 2px;
+    color: var(--text-dim);
+    text-transform: uppercase;
+  }
+  
+  /* State animation styles */
+  .state-ring-wrap.idle .state-ring-active {
+    stroke: var(--cyan);
+    animation: spin-slow 20s linear infinite;
+    stroke-dashoffset: 180;
+  }
+  .state-ring-wrap.listening .state-ring-active {
+    stroke: var(--green);
+    animation: pulse-glow 1.5s ease-in-out infinite;
+    stroke-dashoffset: 60;
+  }
+  .state-ring-wrap.thinking .state-ring-active {
+    stroke: var(--amber);
+    animation: spin-fast 2s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+    stroke-dashoffset: 120;
+  }
+  .state-ring-wrap.speaking .state-ring-active {
+    stroke: var(--cyan-light);
+    animation: pulse-wave 1s ease-in-out infinite alternate;
+    stroke-dashoffset: 40;
+  }
+  .state-ring-wrap.error .state-ring-active {
+    stroke: var(--red);
+    animation: pulse-glow 0.8s ease-in-out infinite;
+    stroke-dashoffset: 10;
+  }
+
+  @keyframes spin-slow {
+    0% { transform: rotate(0deg); }
+    100% { transform: rotate(360deg); }
+  }
+  @keyframes spin-fast {
+    0% { transform: rotate(0deg); }
+    100% { transform: rotate(360deg); }
+  }
+  @keyframes pulse-glow {
+    0%, 100% { filter: drop-shadow(0 0 2px var(--green)); opacity: 0.8; }
+    50% { filter: drop-shadow(0 0 12px var(--green)); opacity: 1; }
+  }
+  @keyframes pulse-wave {
+    0% { transform: scale(0.96); opacity: 0.9; }
+    100% { transform: scale(1.04); opacity: 1; filter: drop-shadow(0 0 8px var(--cyan-light)); }
+  }
+
+  @media (min-width: 720px) and (max-width: 1179px) {
+    .core-card {
+      flex-direction: row;
+      justify-content: space-around;
+      text-align: left;
+      padding: 24px 40px;
+    }
+    .core-details {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 10px;
+    }
+  }
+
+  /* ---------- Directives Card ---------- */
+  .card-directives {
+    grid-area: directives;
+    min-height: 280px;
+  }
+  .directives-input-row {
+    display: flex;
+    gap: 8px;
+    margin-bottom: 14px;
+  }
+  .directives-input-row input {
+    flex: 1;
+    border: 1px solid var(--card-border);
+    border-radius: 8px;
+    padding: 8px 12px;
+    font-size: 13px;
+    color: var(--text);
+    outline: none;
+    background: rgba(15, 23, 42, 0.4);
+    transition: var(--transition);
+  }
+  .directives-input-row input:focus {
+    border-color: var(--cyan);
+    box-shadow: 0 0 0 3px var(--cyan-glow);
+  }
+  .add-btn {
+    width: 36px;
+    height: 36px;
+    border-radius: 8px;
+    border: 1px solid var(--card-border);
+    background: rgba(30, 41, 59, 0.7);
+    color: var(--text-dim);
+    font-size: 18px;
+    font-weight: 500;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    transition: var(--transition);
+  }
+  .add-btn:hover {
+    border-color: var(--cyan);
+    color: var(--cyan);
+    background: var(--active-bg);
+  }
+  .directives-list {
+    flex: 1;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    max-height: 160px;
+    margin-bottom: 12px;
+  }
+  .directives-list::-webkit-scrollbar { width: 4px; }
+  .directives-list::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.08); border-radius: 2px; }
+  
+  .directive-item {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    padding: 6px 4px;
+    transition: var(--transition);
+  }
+  .directive-item input[type="checkbox"] {
+    appearance: none;
+    width: 16px;
+    height: 16px;
+    border: 1.5px solid var(--text-dim);
+    border-radius: 4px;
+    cursor: pointer;
+    margin-top: 2px;
+    position: relative;
+    outline: none;
+    transition: var(--transition);
+  }
+  .directive-item input[type="checkbox"]:checked {
+    background: var(--cyan);
+    border-color: var(--cyan);
+  }
+  .directive-item input[type="checkbox"]:checked::after {
+    content: "✓";
+    position: absolute;
+    color: white;
+    font-size: 11px;
+    font-weight: 800;
+    top: -2px;
+    left: 2px;
+  }
+  .directive-text {
+    font-size: 13px;
+    line-height: 1.4;
+    color: var(--text);
+    transition: var(--transition);
+  }
+  .directive-item.completed .directive-text {
+    text-decoration: line-through;
+    color: var(--text-dim);
+    opacity: 0.6;
+  }
+  .directives-footer {
+    display: flex;
+    gap: 12px;
+    font-size: 11px;
+    color: var(--text-dim);
+    margin-top: auto;
+    border-top: 1px solid rgba(255, 255, 255, 0.06);
+    padding-top: 10px;
+  }
+  .directives-footer span {
+    cursor: pointer;
+    transition: var(--transition);
+  }
+  .directives-footer span:hover {
+    color: var(--cyan);
+  }
+
+  /* ---------- Scratchpad Card ---------- */
+  .card-scratchpad {
+    grid-area: scratchpad;
+    min-height: 220px;
+  }
+  .scratchpad-textarea {
+    flex: 1;
+    width: 100%;
+    height: 100%;
+    min-height: 130px;
+    border: none;
+    outline: none;
+    background: transparent;
+    font-family: inherit;
+    font-size: 13px;
+    color: var(--text);
+    resize: none;
+    line-height: 1.6;
+  }
+
+  /* ---------- Command Console ---------- */
+  .card-console {
+    grid-area: console;
+    min-height: 300px;
+  }
+  .console-feed {
+    flex: 1;
+    overflow-y: auto;
+    border: 1px solid var(--card-border);
+    border-radius: 8px;
+    background: rgba(15, 23, 42, 0.5);
+    padding: 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    font-size: 13px;
+    max-height: 180px;
+    margin-bottom: 12px;
+    box-shadow: inset 0 2px 4px rgba(0,0,0,0.15);
+  }
+  .console-feed::-webkit-scrollbar { width: 4px; }
+  .console-feed::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.08); border-radius: 2px; }
+  
+  .console-line {
+    line-height: 1.5;
+  }
+  .console-line .speaker {
+    font-weight: 700;
+    letter-spacing: 0.5px;
+    margin-right: 6px;
+    text-transform: uppercase;
+    font-size: 11px;
+  }
+  .console-line.you .speaker { color: var(--text-dim); }
+  .console-line.jarvis .speaker { color: var(--cyan); }
+  
+  .console-pills {
+    display: flex;
+    gap: 8px;
+    margin-bottom: 12px;
+    overflow-x: auto;
+    padding-bottom: 2px;
+  }
+  .console-pills::-webkit-scrollbar { height: 0px; }
+  
+  .pill-btn {
+    border: 1px solid var(--card-border);
+    background: rgba(30, 41, 59, 0.7);
+    border-radius: 16px;
+    padding: 6px 14px;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--text-dim);
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    transition: var(--transition);
+  }
+  .pill-btn:hover:not(:disabled) {
+    border-color: var(--cyan);
+    color: var(--cyan);
+  }
+  .pill-btn.active {
+    background: var(--active-bg);
+    border-color: var(--cyan);
+    color: var(--cyan);
+  }
+  .pill-btn .active-indicator {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--green);
+    display: none;
+  }
+  .pill-btn.active .active-indicator {
+    display: inline-block;
+  }
+  .pill-btn:disabled {
+    opacity: 0.5;
+    cursor: default;
+  }
+
+  .console-input-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    border: 1px solid var(--card-border);
+    border-radius: 8px;
+    padding: 4px 6px 4px 12px;
+    background: rgba(15, 23, 42, 0.5);
+    transition: var(--transition);
+  }
+  .console-input-row:focus-within {
+    border-color: var(--cyan);
+    box-shadow: 0 0 0 3px var(--cyan-glow);
+  }
+  .console-input-row .prompt {
+    color: var(--cyan);
+    font-family: var(--font-mono);
+    font-weight: bold;
+    font-size: 14px;
+  }
+  .console-input-row input {
+    flex: 1;
+    border: none;
+    outline: none;
+    font-size: 13px;
+    color: var(--text);
+    background: transparent;
+    padding: 6px 0;
+  }
+  .console-send-btn {
+    border: none;
+    background: var(--cyan);
+    color: white;
+    width: 28px;
+    height: 28px;
+    border-radius: 6px;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    transition: var(--transition);
+  }
+  .console-send-btn:hover {
+    background: var(--cyan-light);
+  }
+
+  /* ---------- Telemetry Card ---------- */
+  .card-telemetry {
+    grid-area: telemetry;
+    min-height: 320px;
+  }
+  
+  .telemetry-bars {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    margin-bottom: 20px;
+  }
+  .tel-bar-row {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .tel-bar-header {
+    display: flex;
+    justify-content: space-between;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--text-dim);
+  }
+  .tel-bar-track {
+    height: 6px;
+    background: rgba(148, 163, 184, 0.12);
+    border-radius: 3px;
+    overflow: hidden;
+  }
+  .tel-bar-fill {
+    height: 100%;
+    background: var(--cyan);
+    border-radius: 3px;
+    width: 0%;
+    transition: width 0.5s ease;
+  }
+  .tel-bar-fill.warn { background: var(--amber); }
+  .tel-bar-fill.danger { background: var(--red); }
+
+  .telemetry-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+  }
+  .tel-grid-item {
+    border: 1px solid var(--card-border);
+    border-radius: 8px;
+    background: rgba(15, 23, 42, 0.5);
+    padding: 10px 12px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    height: 62px;
+  }
+  .tel-item-title {
+    font-size: 9px;
+    font-weight: 700;
+    letter-spacing: 1px;
+    color: var(--text-dim);
+    text-transform: uppercase;
+  }
+  .tel-item-val {
+    font-family: var(--font-mono);
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--text);
+  }
+  .tel-item-sub {
+    font-size: 8px;
+    color: var(--text-dim);
+  }
+
+  /* ---------- Focus Card ---------- */
+  .card-focus {
+    grid-area: focus;
+    min-height: 220px;
+    align-items: center;
+    justify-content: center;
+  }
+  .focus-modes {
+    display: flex;
+    gap: 6px;
+    margin-bottom: 14px;
+  }
+  .focus-mode-btn {
+    border: 1px solid var(--card-border);
+    background: rgba(30, 41, 59, 0.7);
+    border-radius: 12px;
+    padding: 5px 12px;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--text-dim);
+    cursor: pointer;
+    transition: var(--transition);
+  }
+  .focus-mode-btn:hover {
+    border-color: var(--cyan);
+    color: var(--cyan);
+  }
+  .focus-mode-btn.active {
+    background: var(--active-bg);
+    border-color: var(--cyan);
+    color: var(--cyan);
+  }
+  
+  .focus-timer {
+    font-family: var(--font-mono);
+    font-size: 38px;
+    font-weight: 600;
+    letter-spacing: 2px;
+    color: var(--text);
+    margin-bottom: 16px;
+  }
+  
+  .focus-controls {
+    display: flex;
+    gap: 10px;
+  }
+  .focus-btn {
+    border: 1px solid var(--card-border);
+    border-radius: 8px;
+    padding: 8px 18px;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    background: rgba(30, 41, 59, 0.7);
+    color: var(--text-dim);
+    transition: var(--transition);
+  }
+  .focus-btn-primary {
+    background: var(--cyan);
+    color: white;
+    border-color: var(--cyan);
+  }
+  .focus-btn-primary:hover {
+    background: var(--cyan-light);
+    border-color: var(--cyan-light);
+    box-shadow: 0 0 10px var(--cyan-glow);
+  }
+  .focus-btn:hover:not(.focus-btn-primary) {
+    border-color: var(--cyan);
+    color: var(--cyan);
+  }
+
+  /* ---- Habit Tracker CSS ---- */
+  .habits-grid {
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 20px;
+  }
+  @media (min-width: 900px) {
+    .habits-grid {
+      grid-template-columns: 1fr 340px;
+    }
+  }
+
+  /* Habit add form */
+  .habit-form {
+    display: flex;
+    gap: 10px;
+    margin-bottom: 20px;
+    flex-wrap: wrap;
+  }
+  .habit-form input[type="text"] {
+    flex: 1;
+    min-width: 160px;
+    border: 1px solid var(--card-border);
+    border-radius: 8px;
+    padding: 9px 14px;
+    font-size: 13px;
+    color: var(--text);
+    outline: none;
+    background: rgba(15, 23, 42, 0.5);
+    font-family: var(--font-sans);
+    transition: var(--transition);
+  }
+  .habit-form input[type="text"]:focus {
+    border-color: var(--cyan);
+    box-shadow: 0 0 0 3px var(--cyan-glow);
+  }
+  .habit-color-swatch {
+    display: flex;
+    gap: 6px;
+    align-items: center;
+  }
+  .habit-color-dot {
+    width: 20px;
+    height: 20px;
+    border-radius: 50%;
+    cursor: pointer;
+    border: 2px solid transparent;
+    transition: var(--transition);
+    flex-shrink: 0;
+  }
+  .habit-color-dot.selected {
+    border-color: white;
+    transform: scale(1.2);
+  }
+  .habit-emoji-row {
+    display: flex;
+    gap: 4px;
+    align-items: center;
+  }
+  .habit-emoji-btn {
+    font-size: 18px;
+    background: rgba(15, 23, 42, 0.5);
+    border: 1px solid var(--card-border);
+    border-radius: 8px;
+    width: 34px;
+    height: 34px;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    transition: var(--transition);
+  }
+  .habit-emoji-btn:hover,
+  .habit-emoji-btn.selected {
+    border-color: var(--cyan);
+    background: var(--cyan-glow);
+  }
+  .habit-add-btn {
+    background: var(--cyan);
+    color: white;
+    border: none;
+    border-radius: 8px;
+    padding: 9px 20px;
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: 1px;
+    cursor: pointer;
+    font-family: var(--font-sans);
+    transition: var(--transition);
+  }
+  .habit-add-btn:hover {
+    background: var(--cyan-light);
+    box-shadow: 0 0 12px var(--cyan-glow);
+  }
+
+  /* Habit rows */
+  .habit-list {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+  .habit-row {
+    background: rgba(15, 23, 42, 0.5);
+    border: 1px solid var(--card-border);
+    border-radius: 12px;
+    padding: 14px 16px;
+    transition: var(--transition);
+    animation: habitSlideIn 0.35s cubic-bezier(0.4,0,0.2,1);
+  }
+  @keyframes habitSlideIn {
+    from { opacity: 0; transform: translateY(12px); }
+    to   { opacity: 1; transform: translateY(0); }
+  }
+  .habit-row:hover {
+    border-color: rgba(148, 163, 184, 0.22);
+  }
+  .habit-row-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 12px;
+  }
+  .habit-row-left {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .habit-icon {
+    font-size: 22px;
+    width: 36px;
+    height: 36px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 10px;
+    flex-shrink: 0;
+  }
+  .habit-name {
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--text);
+  }
+  .habit-streak {
+    font-size: 11px;
+    color: var(--text-dim);
+    margin-top: 1px;
+  }
+  .habit-streak-fire {
+    display: inline-block;
+    font-size: 12px;
+    margin-right: 2px;
+  }
+  .habit-row-right {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+  }
+  .habit-del-btn {
+    background: transparent;
+    border: 1px solid rgba(239,68,68,0.3);
+    color: rgba(239,68,68,0.5);
+    border-radius: 6px;
+    width: 28px;
+    height: 28px;
+    cursor: pointer;
+    font-size: 14px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    transition: var(--transition);
+  }
+  .habit-del-btn:hover {
+    border-color: var(--red);
+    color: var(--red);
+    background: rgba(239,68,68,0.08);
+  }
+
+  /* 7-Day heatmap dots */
+  .habit-heatmap {
+    display: flex;
+    gap: 6px;
+    align-items: center;
+  }
+  .heatmap-day {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 4px;
+  }
+  .heatmap-label {
+    font-size: 9px;
+    font-weight: 700;
+    color: var(--text-dim);
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+  }
+  .heatmap-cell {
+    width: 28px;
+    height: 28px;
+    border-radius: 8px;
+    background: rgba(255,255,255,0.04);
+    border: 1px solid rgba(255,255,255,0.06);
+    cursor: pointer;
+    transition: all 0.2s ease;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 14px;
+  }
+  .heatmap-cell:hover {
+    border-color: rgba(255,255,255,0.2);
+    transform: scale(1.1);
+  }
+  .heatmap-cell.done {
+    border: none;
+  }
+  .heatmap-cell.today-cell {
+    box-shadow: 0 0 0 2px rgba(255,255,255,0.25);
+  }
+  .heatmap-cell.future-cell {
+    opacity: 0.35;
+    cursor: default;
+  }
+
+  /* Summary sidebar */
+  .habits-summary-card {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+  }
+  .summary-stat {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    background: rgba(15, 23, 42, 0.5);
+    border: 1px solid var(--card-border);
+    border-radius: 12px;
+    padding: 18px;
+    text-align: center;
+  }
+  .summary-stat-num {
+    font-family: var(--font-mono);
+    font-size: 36px;
+    font-weight: 700;
+    color: var(--text);
+    line-height: 1;
+  }
+  .summary-stat-label {
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 2px;
+    color: var(--text-dim);
+    text-transform: uppercase;
+    margin-top: 6px;
+  }
+  .summary-bar-row {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .summary-bar-label {
+    display: flex;
+    justify-content: space-between;
+    font-size: 11px;
+    color: var(--text-dim);
+    font-weight: 600;
+  }
+  .habits-empty {
+    text-align: center;
+    padding: 40px 20px;
+    color: var(--text-dim);
+  }
+  .habits-empty-icon { font-size: 40px; margin-bottom: 12px; }
+  .habits-empty-text { font-size: 14px; line-height: 1.6; }
+
+  /* ---------- Footer ---------- */
+  .footer {
+    text-align: center;
+    font-size: 11px;
+    color: var(--text-dim);
+    margin-top: 20px;
+    padding: 10px 0;
+  }
+
+  /* ---- [ALEX PR#1] Voice Waveform Visualizer ---- */
+  .waveform-wrap {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+    margin-top: 4px;
+  }
+  .waveform {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 3px;
+    height: 46px;
+  }
+  .waveform span {
+    width: 3px;
+    border-radius: 3px;
+    background: var(--cyan);
+    transition: height 0.12s ease, background 0.3s ease, opacity 0.3s ease;
+    min-height: 3px;
+  }
+  .waveform.idle span {
+    background: rgba(148, 163, 184, 0.25);
+    animation: none !important;
+  }
+  .waveform.listening span {
+    background: var(--green);
+    box-shadow: 0 0 6px rgba(16, 185, 129, 0.5);
+  }
+  .waveform.speaking span, .waveform.speaking_local span {
+    background: var(--cyan);
+    box-shadow: 0 0 6px rgba(14, 165, 233, 0.5);
+  }
+  .waveform.thinking span {
+    background: var(--amber);
+    box-shadow: 0 0 6px rgba(245, 158, 11, 0.5);
+    animation: thinking-pulse 1.4s ease-in-out infinite;
+  }
+  @keyframes thinking-pulse {
+    0%, 100% { opacity: 0.4; }
+    50% { opacity: 1; }
+  }
+  .waveform.error span {
+    background: var(--red);
+    box-shadow: 0 0 6px rgba(239, 68, 68, 0.5);
+  }
+  .voice-status-label {
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 2px;
+    color: var(--text-dim);
+    text-transform: uppercase;
+    transition: color 0.3s ease;
+  }
+  .voice-status-label.listening { color: var(--green); }
+  .voice-status-label.speaking, .voice-status-label.speaking_local { color: var(--cyan-light); }
+  .voice-status-label.thinking { color: var(--amber); }
+  .voice-status-label.error { color: var(--red); }
+
+  /* ---- [MAYA PR#2] Per-Metric Sparkline Mini Charts ---- */
+  .tel-bar-with-spark {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .tel-spark-wrap {
+    height: 24px;
+    background: rgba(15, 23, 42, 0.4);
+    border-radius: 4px;
+    overflow: hidden;
+    padding: 2px 0;
+  }
+  .tel-spark-svg {
+    width: 100%;
+    height: 100%;
+    display: block;
+  }
+
+  /* ---- [JORDAN PR#3] Activation History Log ---- */
+  .act-log {
+    flex: 1;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    max-height: 220px;
+  }
+  .act-log::-webkit-scrollbar { width: 4px; }
+  .act-log::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.06); border-radius: 2px; }
+  .act-log-entry {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 7px 10px;
+    background: rgba(15, 23, 42, 0.5);
+    border: 1px solid var(--card-border);
+    border-radius: 8px;
+    font-size: 12px;
+    transition: var(--transition);
+    animation: logSlideIn 0.3s ease;
+  }
+  @keyframes logSlideIn {
+    from { opacity: 0; transform: translateX(-8px); }
+    to   { opacity: 1; transform: translateX(0); }
+  }
+  .act-log-icon {
+    font-size: 16px;
+    flex-shrink: 0;
+  }
+  .act-log-detail { flex: 1; }
+  .act-log-event { font-weight: 600; color: var(--text); }
+  .act-log-time  { font-size: 10px; color: var(--text-dim); margin-top: 1px; font-family: var(--font-mono); }
+  .act-log-empty {
+    font-size: 12px; color: var(--text-dim); font-style: italic; padding: 12px 0;
+    text-align: center;
+  }
+
+  /* ---- [SAM PR#4] Model Switcher Panel ---- */
+  .model-switcher {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+  .model-provider {
+    border: 1px solid var(--card-border);
+    border-radius: 12px;
+    background: rgba(15, 23, 42, 0.5);
+    overflow: hidden;
+    transition: var(--transition);
+  }
+  .model-provider:hover {
+    border-color: rgba(148, 163, 184, 0.22);
+  }
+  .model-provider.active-provider {
+    border-color: var(--cyan);
+    box-shadow: 0 0 18px rgba(14, 165, 233, 0.12) inset;
+  }
+  .model-provider-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 12px 16px;
+    cursor: pointer;
+  }
+  .model-provider-left {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .model-provider-name {
+    font-size: 13px;
+    font-weight: 700;
+    letter-spacing: 1px;
+    color: var(--text);
+  }
+  .model-badge {
+    font-size: 9px;
+    font-weight: 700;
+    letter-spacing: 1px;
+    padding: 2px 7px;
+    border-radius: 8px;
+    text-transform: uppercase;
+  }
+  .model-badge.configured  { background: rgba(16,185,129,0.15); color: var(--green); }
+  .model-badge.active      { background: rgba(14,165,233,0.2);  color: var(--cyan-light); }
+  .model-badge.no-key      { background: rgba(148,163,184,0.1); color: var(--text-dim); }
+  .model-badge.local       { background: rgba(245,158,11,0.15); color: var(--amber); }
+  .model-provider-right { display: flex; gap: 6px; align-items: center; }
+  .model-select-btn {
+    border: 1px solid var(--card-border);
+    background: transparent;
+    color: var(--text-dim);
+    font-size: 11px;
+    font-weight: 600;
+    padding: 5px 14px;
+    border-radius: 8px;
+    cursor: pointer;
+    transition: var(--transition);
+    font-family: var(--font-sans);
+  }
+  .model-select-btn:hover:not(:disabled) {
+    border-color: var(--cyan);
+    color: var(--cyan-light);
+    background: var(--cyan-glow);
+  }
+  .model-select-btn.is-active {
+    border-color: var(--cyan);
+    color: var(--cyan-light);
+    background: var(--cyan-glow);
+    cursor: default;
+  }
+  .model-select-btn:disabled {
+    opacity: 0.4;
+    cursor: not-allowed;
+  }
+  .model-meta {
+    padding: 0 16px 12px 16px;
+    font-size: 11px;
+    color: var(--text-dim);
+    font-family: var(--font-mono);
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }
+  .model-meta-note { font-style: italic; opacity: 0.7; font-family: var(--font-sans); font-size: 10px; }
+</style>
+</head>
+<body>
+  <div class="dashboard-container">
+    
+    <!-- Top Bar -->
+    <div class="card topbar">
+      <div class="logo-area">
+        <div class="logo-icon"></div>
+        <div class="logo-text">J·A·R·V·I·S</div>
+      </div>
+      <div class="status-pill">
+        <span class="status-dot" id="online-dot"></span>
+        <span id="online-text">STATUS</span>
+      </div>
+    </div>
+
+    <!-- HOME TAB CONTENT -->
+    <div id="tab-home" class="tab-content active dashboard-grid-home">
+      <!-- Core Card -->
+      <div class="card core-card">
+        <div class="core-details">
+          <h2 class="core-title" id="greeting-text">GOOD EVENING</h2>
+          <div class="time-box" id="time-text">00:00:00</div>
+          <div class="weather-line" id="weather-line">—</div>
+          <!-- [ALEX PR#1] Voice Waveform Visualizer -->
+          <div class="waveform-wrap">
+            <div class="waveform idle" id="waveform"></div>
+            <div class="voice-status-label" id="voice-status-label">IDLE</div>
+          </div>
+        </div>
+        <div class="state-ring-wrap idle" id="state-ring-wrap">
+          <svg class="state-ring-svg" viewBox="0 0 100 100">
+            <circle class="state-ring-bg" cx="50" cy="50" r="40" />
+            <circle class="state-ring-active" cx="50" cy="50" r="40" />
+          </svg>
+          <div class="ring-content">
+            <span class="ring-text" id="ring-state-text">IDLE</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Directives Card -->
+      <div class="card card-directives">
+        <div class="card-title">Directives</div>
+        <div class="directives-input-row">
+          <input type="text" id="directive-input" placeholder="New directive..." />
+          <button class="add-btn" id="add-directive-btn">+</button>
+        </div>
+        <div class="directives-list" id="directives-list"></div>
+        <div class="directives-footer">
+          <span id="dir-act-add">add</span>
+          <span id="dir-act-complete">complete</span>
+          <span id="dir-act-delete">delete</span>
+        </div>
+      </div>
+
+      <!-- Scratchpad Card -->
+      <div class="card card-scratchpad">
+        <div class="card-title">Scratchpad</div>
+        <textarea class="scratchpad-textarea" id="scratchpad-input" placeholder="Start typing notes..."></textarea>
+      </div>
+
+      <!-- Command Console Card -->
+      <div class="card card-console">
+        <div class="card-title">Command console</div>
+        <div class="console-feed" id="cmd-reply"></div>
+        <div class="console-pills" id="backend-pills"></div>
+        <div class="console-input-row">
+          <span class="prompt">&gt;</span>
+          <input type="text" id="cmd-input" placeholder="ask..." />
+          <button class="console-send-btn" id="cmd-send-btn">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><line x1="22" y1="2" x2="11" y2="13"></line><polygon points="22 2 15 22 11 13 2 9 22 2"></polygon></svg>
+          </button>
+        </div>
+      </div>
+
+      <!-- Telemetry Card -->
+      <div class="card card-telemetry">
+        <div class="card-title">Telemetry</div>
+        <div class="telemetry-bars">
+          <!-- [MAYA PR#2] CPU bar + sparkline -->
+          <div class="tel-bar-row">
+            <div class="tel-bar-header">
+              <span>CPU</span>
+              <span id="cpu-val">0%</span>
+            </div>
+            <div class="tel-bar-track">
+              <div class="tel-bar-fill" id="cpu-bar"></div>
+            </div>
+            <div class="tel-spark-wrap">
+              <svg class="tel-spark-svg" viewBox="0 0 200 20" preserveAspectRatio="none">
+                <polyline id="cpu-spark" points="" fill="none" stroke="var(--cyan)" stroke-width="1.5"/>
+              </svg>
+            </div>
+          </div>
+          <!-- [MAYA PR#2] Memory bar + sparkline -->
+          <div class="tel-bar-row">
+            <div class="tel-bar-header">
+              <span>MEMORY</span>
+              <span id="mem-val">0%</span>
+            </div>
+            <div class="tel-bar-track">
+              <div class="tel-bar-fill" id="mem-bar"></div>
+            </div>
+            <div class="tel-spark-wrap">
+              <svg class="tel-spark-svg" viewBox="0 0 200 20" preserveAspectRatio="none">
+                <polyline id="mem-spark" points="" fill="none" stroke="var(--cyan)" stroke-width="1.5"/>
+              </svg>
+            </div>
+          </div>
+        </div>
+        
+        <div class="telemetry-grid">
+          <div class="tel-grid-item">
+            <div class="tel-item-title">GPU Utilization</div>
+            <div class="tel-item-val" id="gpu-util-val">N/A</div>
+            <div class="tel-item-sub" id="gpu-name-sub">NVIDIA Graphics</div>
+          </div>
+          <div class="tel-grid-item">
+            <div class="tel-item-title">GPU Temp</div>
+            <div class="tel-item-val" id="gpu-temp-val">N/A</div>
+            <div class="tel-item-sub" id="gpu-temp-sub">Core Temperature</div>
+          </div>
+          <div class="tel-grid-item">
+            <div class="tel-item-title">GPU VRAM</div>
+            <div class="tel-item-val" id="gpu-vram-val">N/A</div>
+            <div class="tel-item-sub" id="gpu-vram-sub">Used / Total</div>
+          </div>
+          <div class="tel-grid-item">
+            <div class="tel-item-title">Storage C:</div>
+            <div class="tel-item-val" id="disk-val">0%</div>
+            <div class="tel-item-sub">SSD System Drive</div>
+          </div>
+          <div class="tel-grid-item">
+            <div class="tel-item-title">Net Up</div>
+            <div class="tel-item-val" id="net-up-val">0 KB/s</div>
+            <div class="tel-item-sub">Outgoing throughput</div>
+          </div>
+          <div class="tel-grid-item">
+            <div class="tel-item-title">Net Down</div>
+            <div class="tel-item-val" id="net-down-val">0 KB/s</div>
+            <div class="tel-item-sub">Incoming throughput</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Focus Card -->
+      <div class="card card-focus">
+        <div class="card-title">Focus</div>
+        <div class="focus-modes">
+          <button class="focus-mode-btn active" data-time="1500">Focus</button>
+          <button class="focus-mode-btn" data-time="300">Short Break</button>
+          <button class="focus-mode-btn" data-time="900">Long Break</button>
+        </div>
+        <div class="focus-timer" id="focus-timer-display">25:00</div>
+        <div class="focus-controls">
+          <button class="focus-btn focus-btn-primary" id="focus-start-btn">Start</button>
+          <button class="focus-btn" id="focus-reset-btn">Reset</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- SYSTEMS TAB CONTENT -->
+    <div id="tab-systems" class="tab-content dashboard-grid-systems">
+      <!-- Subsystems Card -->
+      <div class="card" style="min-height: 250px;">
+        <div class="card-title">JARVIS Subsystems</div>
+        <div id="subsystems-list" style="overflow-y: auto; flex: 1;"></div>
+      </div>
+
+      <!-- Top Processes Card -->
+      <div class="card" style="min-height: 250px;">
+        <div class="card-title">Top Processes</div>
+        <div id="processes-list" style="overflow-y: auto; flex: 1;"></div>
+      </div>
+
+      <!-- Last Activation & AI Brain Card -->
+      <div class="card" style="justify-content: center; gap: 15px;">
+        <div class="card-title">Activation & Brain Information</div>
+        <div style="display: flex; gap: 10px;">
+          <div class="tel-grid-item" style="flex: 1; height: 75px;">
+            <div class="tel-item-title">Last Activation</div>
+            <div class="tel-item-val" id="activation-value" style="font-size: 16px;">—</div>
+            <div class="tel-item-sub">Click / Clap / Wake Word</div>
+          </div>
+          <div class="tel-grid-item" style="flex: 1; height: 75px;">
+            <div class="tel-item-title">Active AI Brain</div>
+            <div class="tel-item-val" id="backend-value" style="font-size: 16px; color: var(--cyan-light);">—</div>
+            <div class="tel-item-sub">Last Reply Source</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Health Sparkline Card -->
+      <div class="card" style="justify-content: space-between;">
+        <div class="card-title">System Health status</div>
+        <div style="display: flex; align-items: center; justify-content: space-between;">
+          <span style="font-size: 13px; font-weight: 600; color: var(--text-dim);">HEALTH:</span>
+          <span id="health-status" style="font-weight: 700; color: var(--green); font-size: 13px;">OPTIMAL</span>
+        </div>
+        <div style="height: 60px; background: rgba(15, 23, 42, 0.4); border-radius: 8px; padding: 10px; border: 1px solid var(--card-border); margin-top: 10px;">
+          <svg viewBox="0 0 200 40" preserveAspectRatio="none" style="width: 100%; height: 100%;">
+            <polyline id="sparkline" points="" fill="none" stroke="#10b981" stroke-width="2"/>
+          </svg>
+        </div>
+      </div>
+
+      <!-- [JORDAN PR#3] Activation History Log -->
+      <div class="card" style="min-height: 200px;">
+        <div class="card-title">Activation History</div>
+        <div class="act-log" id="activation-log">
+          <div class="act-log-empty">No activations yet this session</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ANALYTICS TAB CONTENT -->
+    <div id="tab-analytics" class="tab-content dashboard-grid-analytics">
+      <!-- AI Usage Card -->
+      <div class="card" style="min-height: 250px;">
+        <div class="card-title">AI Usage (Session details)</div>
+        <div id="detailed-usage-list" style="overflow-y: auto; flex: 1;"></div>
+      </div>
+
+      <!-- Recent Projects Card -->
+      <div class="card" style="min-height: 250px;">
+        <div class="card-title">Recent Projects (Git status)</div>
+        <div id="projects-list" style="overflow-y: auto; flex: 1;"></div>
+      </div>
+
+      <!-- [SAM PR#4] Model Switcher Panel -->
+      <div class="card" style="grid-column: 1 / -1;">
+        <div class="card-title">🧠 Model Switcher — Select Your AI Brain</div>
+        <div class="model-switcher" id="model-switcher"></div>
+      </div>
+    </div>
+
+    <!-- Navigation Tabs Bar -->
+    <div class="nav">
+      <div class="nav-item active" data-tab="home"><span class="glyph">⌂</span>Home</div>
+      <div class="nav-item" data-tab="systems"><span class="glyph">⚙</span>Systems</div>
+      <div class="nav-item" data-tab="analytics"><span class="glyph">📈</span>Analytics</div>
+      <div class="nav-item" data-tab="habits"><span class="glyph">🔥</span>Habits</div>
+    </div>
+
+    <!-- HABITS TAB CONTENT -->
+    <div id="tab-habits" class="tab-content" style="display:none;">
+      <div class="habits-grid">
+        <!-- Main habits column -->
+        <div class="card">
+          <div class="card-title">🔥 Habit Tracker — Build Your Streak</div>
+
+          <!-- Add habit form -->
+          <div class="habit-form">
+            <input type="text" id="habit-name-input" placeholder="New habit name…" maxlength="40" />
+            <div class="habit-emoji-row" id="habit-emoji-picker">
+              <button class="habit-emoji-btn selected" data-emoji="⚡">⚡</button>
+              <button class="habit-emoji-btn" data-emoji="💪">💪</button>
+              <button class="habit-emoji-btn" data-emoji="📚">📚</button>
+              <button class="habit-emoji-btn" data-emoji="🧘">🧘</button>
+              <button class="habit-emoji-btn" data-emoji="🏃">🏃</button>
+              <button class="habit-emoji-btn" data-emoji="🥗">🥗</button>
+              <button class="habit-emoji-btn" data-emoji="💤">💤</button>
+              <button class="habit-emoji-btn" data-emoji="🎯">🎯</button>
+            </div>
+            <div class="habit-color-swatch" id="habit-color-picker">
+              <div class="habit-color-dot selected" data-color="#0ea5e9" style="background:#0ea5e9"></div>
+              <div class="habit-color-dot" data-color="#10b981" style="background:#10b981"></div>
+              <div class="habit-color-dot" data-color="#f59e0b" style="background:#f59e0b"></div>
+              <div class="habit-color-dot" data-color="#8b5cf6" style="background:#8b5cf6"></div>
+              <div class="habit-color-dot" data-color="#ef4444" style="background:#ef4444"></div>
+              <div class="habit-color-dot" data-color="#ec4899" style="background:#ec4899"></div>
+            </div>
+            <button class="habit-add-btn" id="habit-add-btn">+ ADD</button>
+          </div>
+
+          <!-- Habit list renders here -->
+          <div class="habit-list" id="habit-list"></div>
+        </div>
+
+        <!-- Summary sidebar -->
+        <div class="habits-summary-card">
+          <div class="card">
+            <div class="card-title">Weekly Summary</div>
+            <div class="summary-stat">
+              <div class="summary-stat-num" id="hab-total-today">0</div>
+              <div class="summary-stat-label">✅ Completed Today</div>
+            </div>
+            <div style="height: 12px;"></div>
+            <div class="summary-stat">
+              <div class="summary-stat-num" id="hab-best-streak">0</div>
+              <div class="summary-stat-label">🔥 Best Active Streak</div>
+            </div>
+            <div style="height: 12px;"></div>
+            <div class="summary-bar-row" id="hab-week-bars"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Footer -->
+    <div class="footer">
+      J.A.R.V.I.S dashboard — responsive wireframes
+    </div>
+  </div>
+
+<script src="qrc:///qtwebchannel/qwebchannel.js"></script>
+<script>
+  // ---------- Helper Functions ----------
+  function getGreeting() {
+    const hours = new Date().getHours();
+    if (hours < 12) return "GOOD MORNING";
+    if (hours < 17) return "GOOD AFTERNOON";
+    if (hours < 21) return "GOOD EVENING";
+    return "GOOD NIGHT";
+  }
+
+  function setBar(elId, pct) {
+    const el = document.getElementById(elId);
+    if (!el) return;
+    el.style.width = Math.min(100, Math.max(0, pct)) + "%";
+    
+    el.classList.remove("warn", "danger");
+    if (pct >= 90) {
+      el.classList.add("danger");
+    } else if (pct >= 70) {
+      el.classList.add("warn");
+    }
+  }
+
+  // ---------- Navigation Tab Logic ----------
+  const navItems = document.querySelectorAll(".nav-item");
+  const tabContents = document.querySelectorAll(".tab-content");
+
+  function switchTab(tabId) {
+    navItems.forEach(item => {
+      item.classList.toggle("active", item.dataset.tab === tabId);
+    });
+    tabContents.forEach(content => {
+      content.classList.toggle("active", content.id === `tab-${tabId}`);
+    });
+    localStorage.setItem("jarvis_active_tab", tabId);
+  }
+
+  // Restore active tab
+  const savedTab = localStorage.getItem("jarvis_active_tab") || "home";
+  switchTab(savedTab);
+
+  navItems.forEach(item => {
+    item.addEventListener("click", () => {
+      switchTab(item.dataset.tab);
+    });
+  });
+
+  // ---------- Directives Component ----------
+  const directiveInput = document.getElementById("directive-input");
+  const addDirectiveBtn = document.getElementById("add-directive-btn");
+  const directivesList = document.getElementById("directives-list");
+
+  let directives = [];
+  try {
+    const saved = localStorage.getItem("jarvis_directives");
+    if (saved) {
+      directives = JSON.parse(saved);
+    } else {
+      directives = [
+        { id: 1, text: "Initialize Jarvis HUD", completed: true },
+        { id: 2, text: "Calibrate telemetry systems", completed: false },
+        { id: 3, text: "Verify core link connection", completed: false }
+      ];
+      saveDirectives();
+    }
+  } catch (e) {
+    console.error(e);
+  }
+
+  function saveDirectives() {
+    localStorage.setItem("jarvis_directives", JSON.stringify(directives));
+  }
+
+  function renderDirectives() {
+    directivesList.innerHTML = "";
+    directives.forEach(item => {
+      const div = document.createElement("div");
+      div.className = `directive-item ${item.completed ? 'completed' : ''}`;
+      
+      const checkbox = document.createElement("input");
+      checkbox.type = "checkbox";
+      checkbox.checked = item.completed;
+      checkbox.addEventListener("change", () => {
+        item.completed = checkbox.checked;
+        div.classList.toggle("completed", item.completed);
+        saveDirectives();
+      });
+
+      const label = document.createElement("span");
+      label.className = "directive-text";
+      label.textContent = item.text;
+
+      div.appendChild(checkbox);
+      div.appendChild(label);
+      directivesList.appendChild(div);
+    });
+  }
+
+  function addDirective() {
+    const val = directiveInput.value.trim();
+    if (!val) return;
+    directives.push({
+      id: Date.now(),
+      text: val,
+      completed: false
+    });
+    directiveInput.value = "";
+    saveDirectives();
+    renderDirectives();
+  }
+
+  addDirectiveBtn.addEventListener("click", addDirective);
+  directiveInput.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") addDirective();
+  });
+
+  document.getElementById("dir-act-add").addEventListener("click", () => directiveInput.focus());
+  document.getElementById("dir-act-complete").addEventListener("click", () => {
+    const allDone = directives.every(d => d.completed);
+    directives.forEach(d => d.completed = !allDone);
+    saveDirectives();
+    renderDirectives();
+  });
+  document.getElementById("dir-act-delete").addEventListener("click", () => {
+    directives = [];
+    saveDirectives();
+    renderDirectives();
+  });
+
+  renderDirectives();
+
+  // ---------- Scratchpad Component ----------
+  const scratchpad = document.getElementById("scratchpad-input");
+  scratchpad.value = localStorage.getItem("jarvis_scratchpad") || "";
+  scratchpad.addEventListener("input", () => {
+    localStorage.setItem("jarvis_scratchpad", scratchpad.value);
+  });
+
+  // ---------- Focus Timer Component ----------
+  const timerDisplay = document.getElementById("focus-timer-display");
+  const startBtn = document.getElementById("focus-start-btn");
+  const resetBtn = document.getElementById("focus-reset-btn");
+  const modeBtns = document.querySelectorAll(".focus-mode-btn");
+
+  let timerInterval = null;
+  let timeRemaining = 1500;
+  let timerActive = false;
+
+  function updateTimerDisplay() {
+    const mins = Math.floor(timeRemaining / 60).toString().padStart(2, "0");
+    const secs = (timeRemaining % 60).toString().padStart(2, "0");
+    timerDisplay.textContent = `${mins}:${secs}`;
+  }
+
+  function startTimer() {
+    if (timerInterval) return;
+    timerInterval = setInterval(() => {
+      if (timeRemaining > 0) {
+        timeRemaining--;
+        updateTimerDisplay();
+      } else {
+        clearInterval(timerInterval);
+        timerInterval = null;
+        timerActive = false;
+        startBtn.textContent = "Start";
+        startBtn.classList.remove("focus-btn-primary");
+        try {
+          const context = new (window.AudioContext || window.webkitAudioContext)();
+          const osc = context.createOscillator();
+          const gain = context.createGain();
+          osc.type = "sine";
+          osc.frequency.setValueAtTime(880, context.currentTime);
+          gain.gain.setValueAtTime(0.1, context.currentTime);
+          osc.connect(gain);
+          gain.connect(context.destination);
+          osc.start();
+          osc.stop(context.currentTime + 0.3);
+        } catch(e) {}
+      }
+    }, 1000);
+    startBtn.textContent = "Pause";
+    startBtn.classList.add("focus-btn-primary");
+    timerActive = true;
+  }
+
+  function pauseTimer() {
+    clearInterval(timerInterval);
+    timerInterval = null;
+    startBtn.textContent = "Resume";
+    startBtn.classList.remove("focus-btn-primary");
+    timerActive = false;
+  }
+
+  startBtn.addEventListener("click", () => {
+    if (timerActive) {
+      pauseTimer();
+    } else {
+      startTimer();
+    }
+  });
+
+  resetBtn.addEventListener("click", () => {
+    clearInterval(timerInterval);
+    timerInterval = null;
+    timerActive = false;
+    startBtn.textContent = "Start";
+    startBtn.classList.remove("focus-btn-primary");
+    const activeMode = document.querySelector(".focus-mode-btn.active");
+    timeRemaining = parseInt(activeMode.dataset.time);
+    updateTimerDisplay();
+  });
+
+  modeBtns.forEach(btn => {
+    btn.addEventListener("click", () => {
+      modeBtns.forEach(b => b.classList.remove("active"));
+      btn.classList.add("active");
+      clearInterval(timerInterval);
+      timerInterval = null;
+      timerActive = false;
+      startBtn.textContent = "Start";
+      startBtn.classList.remove("focus-btn-primary");
+      timeRemaining = parseInt(btn.dataset.time);
+      updateTimerDisplay();
+    });
+  });
+
+  updateTimerDisplay();
+
+  // ---------- Systems and Analytics Rendering List Helper ----------
+  function renderList(containerId, rows, kind) {
+    const container = document.getElementById(containerId);
+    if (!container) return;
+    if (!rows || rows.length === 0) {
+      container.innerHTML = '<div style="font-size: 11px; color: var(--text-dim); padding: 8px 0;">(no data)</div>';
+      return;
+    }
+    container.innerHTML = rows.map(r => {
+      if (kind === "status") {
+        const cls = r.status === "ONLINE" ? "online" : (r.status === "BUSY" ? "busy" : "red");
+        const dotCls = r.status === "ONLINE" ? "" : (r.status === "BUSY" ? "busy" : "red");
+        return `<div class="list-row" style="display: flex; align-items: center; justify-content: space-between; padding: 8px 0; border-bottom: 1px solid rgba(255,255,255,0.05);">
+          <div class="list-main" style="display: flex; flex-direction: column;">
+            <div class="list-title" style="font-size: 13px; font-weight: 500; color: var(--text);">${r.title}</div>
+            <div class="list-sub" style="font-size: 11px; color: var(--text-dim); margin-top: 2px;">${r.sub || ""}</div>
+          </div>
+          <div class="status-pill" style="padding: 4px 10px; font-size: 10px; font-weight: 600; box-shadow: none;">
+            <span class="status-dot ${dotCls}"></span>${r.status}
+          </div>
+        </div>`;
+      }
+      return `<div class="list-row" style="display: flex; align-items: center; justify-content: space-between; padding: 8px 0; border-bottom: 1px solid rgba(255,255,255,0.05);">
+        <div class="list-main" style="display: flex; flex-direction: column;">
+          <div class="list-title" style="font-size: 13px; font-weight: 500; color: var(--text);">${r.title}</div>
+          <div class="list-sub" style="font-size: 11px; color: var(--text-dim); margin-top: 2px;">${r.sub || ""}</div>
+        </div>
+        <div style="font-family: var(--font-mono); font-size: 12px; color: var(--text-dim);">${r.right || ""}</div>
+      </div>`;
+    }).join("");
+  }
+
+  function renderDetailedUsage(usageRows) {
+    const container = document.getElementById("detailed-usage-list");
+    if (!container) return;
+    container.innerHTML = usageRows.map(r => {
+      if (!r.available) {
+        return `<div class="usage-row" style="margin-bottom: 14px; font-size: 12px;">
+          <div style="font-weight: 600; color: var(--text-dim); margin-bottom: 4px;">${r.name}</div>
+          <div style="font-size: 11px; color: var(--text-dim); font-style: italic;">${r.note}</div>
+        </div>`;
+      }
+      const val = r.pct || 0;
+      return `<div class="usage-row" style="margin-bottom: 14px; font-size: 12px;">
+        <div style="display: flex; justify-content: space-between; margin-bottom: 4px;">
+          <span style="font-weight: 600; color: var(--text);">${r.name}</span>
+          <span style="color: var(--text-dim); font-size: 11px;">${r.figure}</span>
+        </div>
+        <div class="tel-bar-track">
+          <div class="tel-bar-fill" style="width: ${val}%;"></div>
+        </div>
+      </div>`;
+    }).join("");
+  }
+
+  // ---------- Live Dashboard Data Processing ----------
+  const sparkHistory = [];
+
+  window.updateDashboard = function(data) {
+    // Current date/greeting
+    document.getElementById("greeting-text").textContent = getGreeting();
+    
+    // Process time
+    if (data.time) {
+      document.getElementById("time-text").textContent = data.time;
+    }
+
+    // Process weather
+    if (data.weather) {
+      const w = data.weather;
+      const el = document.getElementById("weather-line");
+      if (w.available) {
+        el.innerHTML = `<span class="weather-icon">${w.icon}</span>${Math.round(w.temp)}${w.unit_symbol} · ${w.condition} · ${w.city}`;
+      } else {
+        el.textContent = w.note || "Weather unavailable";
+      }
+    }
+
+    // Process system status
+    const cpu = data.cpu_pct || 0;
+    const mem = data.mem_pct || 0;
+    const disk = data.disk_pct || 0;
+
+    document.getElementById("cpu-val").textContent = Math.round(cpu) + "%";
+    setBar("cpu-bar", cpu);
+
+    document.getElementById("mem-val").textContent = Math.round(mem) + "%";
+    setBar("mem-bar", mem);
+
+    document.getElementById("disk-val").textContent = Math.round(disk) + "%";
+
+    // Process Network
+    const up = data.net_up || 0;
+    const down = data.net_down || 0;
+    document.getElementById("net-up-val").textContent = up.toFixed(1) + " KB/s";
+    document.getElementById("net-down-val").textContent = down.toFixed(1) + " KB/s";
+
+    // Process GPU
+    if (data.gpu_available) {
+      document.getElementById("gpu-util-val").textContent = Math.round(data.gpu_util) + "%";
+      document.getElementById("gpu-temp-val").textContent = Math.round(data.gpu_temp) + "°C";
+      
+      const usedGB = (data.gpu_mem_used / 1024).toFixed(1);
+      const totalGB = (data.gpu_mem_total / 1024).toFixed(1);
+      document.getElementById("gpu-vram-val").textContent = `${usedGB} / ${totalGB} GB`;
+      document.getElementById("gpu-name-sub").textContent = "GTX 1080 Active";
+    } else {
+      document.getElementById("gpu-util-val").textContent = "N/A";
+      document.getElementById("gpu-temp-val").textContent = "N/A";
+      document.getElementById("gpu-vram-val").textContent = "N/A";
+      document.getElementById("gpu-name-sub").textContent = "No GPU detected";
+    }
+
+    // Process Sparkline
+    sparkHistory.push(cpu);
+    if (sparkHistory.length > 40) sparkHistory.shift();
+    const pts = sparkHistory.map((v, i) => {
+      const x = (i / Math.max(1, 39)) * 200;
+      const y = 38 - (v / 100) * 36;
+      return x.toFixed(1) + "," + y.toFixed(1);
+    }).join(" ");
+    
+    const sparkline = document.getElementById("sparkline");
+    if (sparkline) {
+      sparkline.setAttribute("points", pts);
+    }
+
+    // Process Health Status
+    const healthStatusEl = document.getElementById("health-status");
+    if (healthStatusEl) {
+      if (cpu >= 90 || mem >= 90) {
+        healthStatusEl.textContent = "CRITICAL";
+        healthStatusEl.style.color = "var(--red)";
+        if (sparkline) sparkline.setAttribute("stroke", "var(--red)");
+      } else if (cpu >= 70 || mem >= 70) {
+        healthStatusEl.textContent = "ELEVATED";
+        healthStatusEl.style.color = "var(--amber)";
+        if (sparkline) sparkline.setAttribute("stroke", "var(--amber)");
+      } else {
+        healthStatusEl.textContent = "OPTIMAL";
+        healthStatusEl.style.color = "var(--green)";
+        if (sparkline) sparkline.setAttribute("stroke", "var(--green)");
+      }
+    }
+
+    // Process JARVIS State Ring
+    const state = data.jarvis_state || "idle";
+    const ringWrap = document.getElementById("state-ring-wrap");
+    const ringStateText = document.getElementById("ring-state-text");
+    const onlineDot = document.getElementById("online-dot");
+    const onlineText = document.getElementById("online-text");
+
+    if (ringWrap) ringWrap.className = "state-ring-wrap " + state;
+
+    const voiceText = {
+      idle: "IDLE",
+      listening: "LISTENING",
+      thinking: "THINKING",
+      speaking: "SPEAKING",
+      speaking_local: "SPEAKING",
+      error: "ERROR"
+    }[state] || state;
+    if (ringStateText) ringStateText.textContent = voiceText.toUpperCase();
+
+    // Status pill dot updates
+    if (onlineDot && onlineText) {
+      onlineDot.className = "status-dot";
+      if (state === "error" && data.last_error) {
+        onlineDot.classList.add("red");
+        onlineText.textContent = "ERROR";
+      } else if (state === "listening" || state === "thinking" || state === "speaking" || state === "speaking_local") {
+        onlineDot.classList.add("busy");
+        onlineText.textContent = "BUSY";
+      } else {
+        onlineText.textContent = "ONLINE";
+      }
+    }
+
+    // [ALEX PR#1] Update waveform state
+    waveformSetState(state);
+
+    // Last activation / backend text values
+    const actVal = document.getElementById("activation-value");
+    if (actVal) actVal.textContent = data.last_activation || "—";
+    
+    const bkdVal = document.getElementById("backend-value");
+    if (bkdVal) bkdVal.textContent = (data.last_backend || "—").toUpperCase();
+
+    // Render systems lists & analytics list
+    if (data.subsystems) {
+      renderList("subsystems-list", data.subsystems, "status");
+    }
+    if (data.processes) {
+      renderList("processes-list", data.processes, "sub");
+    }
+    if (data.projects) {
+      renderList("projects-list", data.projects, "sub");
+    }
+
+    // Render backend usage pills in console & detailed list in analytics
+    renderBrainPills(data.usage);
+    if (data.usage) {
+      renderDetailedUsage(data.usage);
+    }
+  };
+
+  function renderBrainPills(usageRows) {
+    const container = document.getElementById("backend-pills");
+    if (!container || !usageRows || usageRows.length === 0) return;
+
+    const scrollPos = container.scrollLeft;
+
+    container.innerHTML = usageRows.map(r => {
+      const activeCls = r.active ? "active" : "";
+      const disabled = r.clickable ? "" : "disabled";
+      const title = r.clickable ? `Switch to ${r.name}` : "Not configured";
+      const badge = r.available ? ` (${r.name === 'OPENAI' ? 'Active' : 'Configured'})` : "";
+      return `<button class="pill-btn ${activeCls}" data-backend="${r.backend}" ${disabled} title="${title}">
+        <span class="active-indicator"></span>${r.name}${badge}</button>`;
+    }).join("");
+
+    container.scrollLeft = scrollPos;
+
+    // Bind click events
+    container.querySelectorAll(".pill-btn").forEach(btn => {
+      btn.addEventListener("click", () => {
+        if (btn.disabled) return;
+        if (window.jarvisBridge) {
+          window.jarvisBridge.set_backend(btn.dataset.backend);
+        }
+      });
+    });
+  }
+
+  // ---------- Console Output Dialogues ----------
+  window.appendCommandReply = function(who, text) {
+    const feed = document.getElementById("cmd-reply");
+    const line = document.createElement("div");
+    line.className = `console-line ${who.toLowerCase()}`;
+    line.innerHTML = `<span class="speaker">${who}:</span> <span>${text}</span>`;
+    feed.appendChild(line);
+    feed.scrollTop = feed.scrollHeight;
+  };
+
+  // ---------- Command Submission ----------
+  const cmdInput = document.getElementById("cmd-input");
+  const cmdSendBtn = document.getElementById("cmd-send-btn");
+
+  function submitCommand() {
+    const text = cmdInput.value.trim();
+    if (!text) return;
+    window.appendCommandReply("YOU", text);
+    cmdInput.value = "";
+    if (window.jarvisBridge) {
+      window.jarvisBridge.submit_command(text);
+    }
+  }
+
+  cmdInput.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") submitCommand();
+  });
+  cmdSendBtn.addEventListener("click", submitCommand);
+
+  // ---------- [ALEX PR#1] Voice Waveform Visualizer Logic ----------
+  const WF_BARS = 28;
+  let wfState = "idle";
+  let wfAnimating = false;
+
+  function waveformSetState(state) {
+    wfState = state;
+    const wfEl = document.getElementById("waveform");
+    const labelEl = document.getElementById("voice-status-label");
+    if (!wfEl) return;
+
+    // Populate bars on first call
+    if (wfEl.children.length === 0) {
+      for (let i = 0; i < WF_BARS; i++) {
+        const bar = document.createElement("span");
+        bar.style.height = "3px";
+        wfEl.appendChild(bar);
+      }
+    }
+
+    // Sync CSS state class
+    wfEl.className = "waveform " + state;
+
+    // Update label text & colour class
+    if (labelEl) {
+      const labels = {
+        idle: "IDLE", listening: "LISTENING", thinking: "THINKING",
+        speaking: "SPEAKING", speaking_local: "SPEAKING", error: "ERROR"
+      };
+      labelEl.textContent = labels[state] || state.toUpperCase();
+      labelEl.className = "voice-status-label " + state;
+    }
+
+    // Start RAF loop if not already running
+    if (!wfAnimating) {
+      wfAnimating = true;
+      wfAnimLoop();
+    }
+  }
+
+  function wfAnimLoop() {
+    const wfEl = document.getElementById("waveform");
+    if (!wfEl) { wfAnimating = false; return; }
+    const bars = wfEl.querySelectorAll("span");
+    const active = (wfState === "listening" || wfState === "speaking" || wfState === "speaking_local");
+
+    bars.forEach((bar, i) => {
+      let targetH;
+      if (active) {
+        // Organic random heights with a centre-weighted bias
+        const centre = Math.abs(i - WF_BARS / 2) / (WF_BARS / 2);
+        const bias = 1 - centre * 0.6;
+        targetH = (4 + Math.random() * 38) * bias;
+      } else if (wfState === "thinking") {
+        // Slow ripple wave
+        targetH = 6 + Math.sin(Date.now() / 300 + i * 0.5) * 14;
+      } else if (wfState === "error") {
+        targetH = i % 3 === 0 ? 26 : 4;
+      } else {
+        targetH = 3; // idle — flat
+      }
+      bar.style.height = Math.max(3, targetH).toFixed(1) + "px";
+    });
+
+    if (wfState !== "idle") {
+      setTimeout(() => requestAnimationFrame(wfAnimLoop), active ? 80 : 200);
+    } else {
+      wfAnimating = false;
+    }
+  }
+
+  // Start in idle state
+  waveformSetState("idle");
+
+  // ---------- Habit Tracker Logic ----------
+
+  const DAY_LABELS = ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
+  const HABIT_COLORS = ['#0ea5e9','#10b981','#f59e0b','#8b5cf6','#ef4444','#ec4899'];
+
+  let habits = [];
+  let selectedHabitEmoji = '⚡';
+  let selectedHabitColor = '#0ea5e9';
+
+  function habitKey() { return 'jarvis_habits_v2'; }
+
+  function loadHabits() {
+    try {
+      const saved = localStorage.getItem(habitKey());
+      habits = saved ? JSON.parse(saved) : [];
+    } catch(e) { habits = []; }
+  }
+
+  function saveHabits() {
+    localStorage.setItem(habitKey(), JSON.stringify(habits));
+  }
+
+  function todayStr() {
+    return new Date().toISOString().slice(0, 10); // YYYY-MM-DD
+  }
+
+  function last7Days() {
+    const days = [];
+    for (let i = 6; i >= 0; i--) {
+      const d = new Date();
+      d.setDate(d.getDate() - i);
+      days.push(d.toISOString().slice(0, 10));
+    }
+    return days;
+  }
+
+  function calcStreak(habit) {
+    let streak = 0;
+    let d = new Date();
+    // Don't penalise for today not yet done — start check from yesterday
+    d.setDate(d.getDate() - 1);
+    // But if today is already done, include it
+    if (habit.done[todayStr()]) {
+      streak = 1;
+    }
+    for (let i = 0; i < 365; i++) {
+      const key = d.toISOString().slice(0, 10);
+      if (habit.done[key]) {
+        streak++;
+        d.setDate(d.getDate() - 1);
+      } else {
+        break;
+      }
+    }
+    return streak;
+  }
+
+  function calcLongestStreak(habit) {
+    const dates = Object.keys(habit.done).filter(k => habit.done[k]).sort();
+    if (!dates.length) return 0;
+    let longest = 1, current = 1;
+    for (let i = 1; i < dates.length; i++) {
+      const prev = new Date(dates[i-1]);
+      const curr = new Date(dates[i]);
+      const diff = (curr - prev) / 86400000;
+      if (diff === 1) { current++; longest = Math.max(longest, current); }
+      else { current = 1; }
+    }
+    return longest;
+  }
+
+  function renderHabits() {
+    const list = document.getElementById('habit-list');
+    if (!list) return;
+
+    if (!habits.length) {
+      list.innerHTML = `<div class="habits-empty">
+        <div class="habits-empty-icon">🌱</div>
+        <div class="habits-empty-text">No habits yet.<br>Add one above to start building your streak!</div>
+      </div>`;
+      updateSummary();
+      return;
+    }
+
+    const days = last7Days();
+    const today = todayStr();
+
+    list.innerHTML = '';
+    habits.forEach((habit, idx) => {
+      const streak = calcStreak(habit);
+      const row = document.createElement('div');
+      row.className = 'habit-row';
+
+      const streakLabel = streak > 0
+        ? `<span class="habit-streak-fire">🔥</span>${streak} day streak`
+        : 'No streak yet';
+
+      // Build heatmap cells
+      const heatmapHtml = days.map(day => {
+        const isToday  = day === today;
+        const isFuture = day > today;
+        const done     = habit.done[day];
+        let cls = 'heatmap-cell';
+        if (done)     cls += ' done';
+        if (isToday)  cls += ' today-cell';
+        if (isFuture) cls += ' future-cell';
+        const bg = done ? habit.color : '';
+        const opacity = done ? '1' : '0.06';
+        const style = `background:${done ? habit.color : 'rgba(255,255,255,0.04)'}; opacity:${done ? 1 : (isFuture ? 0.25 : 1)};`;
+        const icon = done ? habit.emoji : '';
+        const d = new Date(day + 'T12:00:00');
+        const label = DAY_LABELS[d.getDay()];
+        return `<div class="heatmap-day">
+          <span class="heatmap-label">${label}</span>
+          <div class="${cls}" style="${style}" data-habit-idx="${idx}" data-day="${day}" title="${day}">${icon}</div>
+        </div>`;
+      }).join('');
+
+      row.innerHTML = `
+        <div class="habit-row-top">
+          <div class="habit-row-left">
+            <div class="habit-icon" style="background:${habit.color}20;">${habit.emoji}</div>
+            <div>
+              <div class="habit-name">${habit.name}</div>
+              <div class="habit-streak">${streakLabel}</div>
+            </div>
+          </div>
+          <div class="habit-row-right">
+            <button class="habit-del-btn" data-del-idx="${idx}" title="Delete habit">✕</button>
+          </div>
+        </div>
+        <div class="habit-heatmap">${heatmapHtml}</div>`;
+
+      list.appendChild(row);
+    });
+
+    // Bind heatmap cell clicks
+    list.querySelectorAll('.heatmap-cell:not(.future-cell)').forEach(cell => {
+      cell.addEventListener('click', () => {
+        const idx = parseInt(cell.dataset.habitIdx);
+        const day = cell.dataset.day;
+        habits[idx].done[day] = !habits[idx].done[day];
+        saveHabits();
+        renderHabits();
+      });
+    });
+
+    // Bind delete buttons
+    list.querySelectorAll('.habit-del-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const idx = parseInt(btn.dataset.delIdx);
+        if (confirm(`Delete "${habits[idx].name}"? All streak data will be lost.`)) {
+          habits.splice(idx, 1);
+          saveHabits();
+          renderHabits();
+        }
+      });
+    });
+
+    updateSummary();
+  }
+
+  function updateSummary() {
+    const today = todayStr();
+    const days = last7Days();
+
+    // Total completed today
+    const todayCount = habits.filter(h => h.done[today]).length;
+    const el1 = document.getElementById('hab-total-today');
+    if (el1) el1.textContent = `${todayCount}/${habits.length}`;
+
+    // Best streak across all habits
+    const bestStreak = habits.reduce((best, h) => Math.max(best, calcStreak(h)), 0);
+    const el2 = document.getElementById('hab-best-streak');
+    if (el2) el2.textContent = bestStreak;
+
+    // Weekly completion bars
+    const barsEl = document.getElementById('hab-week-bars');
+    if (barsEl && habits.length > 0) {
+      barsEl.innerHTML = days.map(day => {
+        const count = habits.filter(h => h.done[day]).length;
+        const pct = habits.length ? Math.round(count / habits.length * 100) : 0;
+        const d = new Date(day + 'T12:00:00');
+        const label = DAY_LABELS[d.getDay()];
+        const isToday = day === today;
+        const color = pct >= 80 ? 'var(--green)' : pct >= 50 ? 'var(--amber)' : 'var(--cyan)';
+        return `<div class="summary-bar-row">
+          <div class="summary-bar-label">
+            <span>${label}${isToday ? ' <span style="color:var(--cyan)">●</span>' : ''}</span>
+            <span>${count}/${habits.length}</span>
+          </div>
+          <div class="tel-bar-track">
+            <div class="tel-bar-fill" style="width:${pct}%; background:${color};"></div>
+          </div>
+        </div>`;
+      }).join('');
+    } else if (barsEl) {
+      barsEl.innerHTML = '<div style="font-size:11px;color:var(--text-dim);font-style:italic;">Add habits to see your weekly summary</div>';
+    }
+  }
+
+  function addHabit() {
+    const nameInput = document.getElementById('habit-name-input');
+    const name = nameInput ? nameInput.value.trim() : '';
+    if (!name) { nameInput && nameInput.focus(); return; }
+    habits.push({
+      id: Date.now(),
+      name,
+      emoji: selectedHabitEmoji,
+      color: selectedHabitColor,
+      done: {}
+    });
+    if (nameInput) nameInput.value = '';
+    saveHabits();
+    renderHabits();
+  }
+
+  // Emoji picker
+  const emojiPicker = document.getElementById('habit-emoji-picker');
+  if (emojiPicker) {
+    emojiPicker.querySelectorAll('.habit-emoji-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        emojiPicker.querySelectorAll('.habit-emoji-btn').forEach(b => b.classList.remove('selected'));
+        btn.classList.add('selected');
+        selectedHabitEmoji = btn.dataset.emoji;
+      });
+    });
+  }
+
+  // Color picker
+  const colorPicker = document.getElementById('habit-color-picker');
+  if (colorPicker) {
+    colorPicker.querySelectorAll('.habit-color-dot').forEach(dot => {
+      dot.addEventListener('click', () => {
+        colorPicker.querySelectorAll('.habit-color-dot').forEach(d => d.classList.remove('selected'));
+        dot.classList.add('selected');
+        selectedHabitColor = dot.dataset.color;
+      });
+    });
+  }
+
+  // Add button
+  const habitAddBtn = document.getElementById('habit-add-btn');
+  if (habitAddBtn) habitAddBtn.addEventListener('click', addHabit);
+
+  // Enter key on input
+  const habitNameInput = document.getElementById('habit-name-input');
+  if (habitNameInput) {
+    habitNameInput.addEventListener('keydown', e => {
+      if (e.key === 'Enter') addHabit();
+    });
+  }
+
+  // Init habits
+  loadHabits();
+  renderHabits();
+
+  // Habits tab display fix (tab-content uses display:grid by default when active)
+  const habitTab = document.getElementById('tab-habits');
+  if (habitTab) {
+    // Override default grid display for this tab
+    habitTab.classList.add('tab-content');
+  }
+
+  // ---------- QWebChannel Integration ----------
+  new QWebChannel(qt.webChannelTransport, function(channel) {
+    window.jarvisBridge = channel.objects.bridge;
+    window.jarvisBridge.reply_ready.connect(function(text) {
+      window.appendCommandReply("JARVIS", text);
+    });
+    window.jarvisBridge.transcript_ready.connect(function(text) {
+      window.appendCommandReply("YOU", text);
+    });
+  });
+</script>
+</body>
+</html>
