@@ -10,7 +10,7 @@ import json
 
 import httpx
 
-from . import config, system_control
+from . import config, memory, system_control
 from .browser_control import BrowserController, BrowserError
 
 SYSTEM_PROMPT = (
@@ -28,7 +28,9 @@ SYSTEM_PROMPT = (
     "set/mute the system volume, control media playback (play/pause, next, previous), and "
     "lock the screen. You can set spoken reminders, timers, and alarms with the set_reminder tool "
     "(pass the user's time phrase verbatim), list them, and cancel them — JARVIS will announce "
-    "each one aloud when it's due. After using a tool, briefly tell the user what you did or what you found. "
+    "each one aloud when it's due. You also have persistent memory that survives restarts: when the "
+    "user asks you to remember, forget, or list facts about them, use the remember_fact, forget_fact, "
+    "and list_memories tools. After using a tool, briefly tell the user what you did or what you found. "
     "NEVER say you did something (opened a site, opened the dashboard, clicked, searched) "
     "unless you actually called the matching tool in this turn — if an action is warranted, "
     "call the tool first, then describe the result. "
@@ -248,7 +250,45 @@ REMINDER_TOOLS = [
     },
 ]
 
-ALL_TOOLS = BROWSER_TOOLS + SYSTEM_TOOLS + SYSTEM_CONTROL_TOOLS + REMINDER_TOOLS  # Gemini-shaped; others are derived from this
+MEMORY_TOOLS = [
+    {
+        "name": "remember_fact",
+        "description": "Store a fact about the user in persistent memory so it survives restarts, "
+        "e.g. 'the user prefers dark roast' or 'the server IP is 192.168.1.42'. Use whenever the "
+        "user says 'remember that ...' or asks you to keep something in mind.",
+        "parameters": {
+            "type": "object",
+            "properties": {"fact": {"type": "string", "description": "The fact to remember, as one short sentence"}},
+            "required": ["fact"],
+        },
+    },
+    {
+        "name": "forget_fact",
+        "description": "Delete ONE stored fact, matched by a few of its words, e.g. 'server' to "
+        "forget the server-IP fact. If several facts match, the tool lists them and asks which — "
+        "relay that question to the user.",
+        "parameters": {
+            "type": "object",
+            "properties": {"query": {"type": "string", "description": "Words from the fact to forget"}},
+            "required": ["query"],
+        },
+    },
+    {
+        "name": "list_memories",
+        "description": "List everything JARVIS currently remembers about the user (all stored facts). "
+        "Use when the user asks 'what do you remember?' or 'what do you know about me?'.",
+        "parameters": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "wipe_memory",
+        "description": "Erase ALL persistent memory: the conversation history log and every stored "
+        "fact. Irreversible. Use it ONLY when the user explicitly asks to wipe your memory or "
+        "forget everything — for a single fact, use forget_fact instead.",
+        "parameters": {"type": "object", "properties": {}},
+    },
+]
+
+ALL_TOOLS = BROWSER_TOOLS + SYSTEM_TOOLS + SYSTEM_CONTROL_TOOLS + REMINDER_TOOLS + MEMORY_TOOLS  # Gemini-shaped; others are derived from this
 
 OPENAI_TOOLS = [
     {"type": "function", "function": {"name": t["name"], "description": t["description"], "parameters": t["parameters"]}}
@@ -266,7 +306,9 @@ class Brain:
         # Plain-text turn history, provider-agnostic — each backend converts this
         # into its own message format per request. Tool-call bookkeeping stays
         # local to a single ask() call and isn't preserved across turns/backends.
-        self._plain_history: list[dict] = []  # [{"role": "user"|"assistant", "text": str}]
+        # Seeded from the on-disk history log so context survives restarts.
+        # [{"role": "user"|"assistant", "text": str}]
+        self._plain_history: list[dict] = memory.load_recent_turns(MAX_HISTORY_TURNS)
         self._browser: BrowserController | None = None
         self.last_backend: str | None = None
         self.active_backend = self._resolve_backend(config.DEFAULT_BACKEND)
@@ -278,6 +320,8 @@ class Brain:
         }
 
     def reset(self) -> None:
+        # In-RAM history only — the on-disk memory files are deliberately kept.
+        # Wiping those happens only via the explicit wipe_memory tool.
         self._plain_history.clear()
 
     def close(self) -> None:
@@ -331,6 +375,7 @@ class Brain:
         self._plain_history.append({"role": "user", "text": user_text})
         self._plain_history.append({"role": "assistant", "text": reply})
         self._plain_history = self._plain_history[-(MAX_HISTORY_TURNS * 2):]
+        memory.append_turn(user_text, reply, backend)
         return reply
 
     def _call_backend(self, backend: str, user_text: str) -> str:
@@ -358,10 +403,30 @@ class Brain:
         "lock_screen": system_control.lock_screen,
     }
 
+    _MEMORY_HANDLERS = {
+        "remember_fact": memory.remember_fact,
+        "forget_fact": memory.forget_fact,
+        "list_memories": memory.list_facts,
+        "wipe_memory": memory.wipe_all,
+    }
+
+    def _system_prompt(self) -> str:
+        """System prompt for this request: SYSTEM_PROMPT plus the stored-facts
+        block (bounded; empty when nothing is remembered)."""
+        block = memory.memory_prompt_block()
+        return SYSTEM_PROMPT + ("\n\n" + block if block else "")
+
     def _run_tool(self, name: str, args: dict) -> str:
         try:
             handler = self._SYSTEM_CONTROL_HANDLERS.get(name)
             if handler is not None:
+                return handler(**args)
+            handler = self._MEMORY_HANDLERS.get(name)
+            if handler is not None:
+                if name == "wipe_memory":
+                    # A full wipe should also drop the in-RAM context, or the
+                    # "forgotten" turns would live on until the next restart.
+                    self._plain_history.clear()
                 return handler(**args)
             if name in ("set_reminder", "list_reminders", "cancel_reminder"):
                 if self._reminder_store is None:
@@ -398,7 +463,7 @@ class Brain:
 
         for _ in range(MAX_TOOL_ITERATIONS):
             payload = {
-                "system_instruction": {"parts": [{"text": SYSTEM_PROMPT}]},
+                "system_instruction": {"parts": [{"text": self._system_prompt()}]},
                 "tools": [{"function_declarations": ALL_TOOLS}],
                 "generation_config": {"thinking_config": {"thinking_budget": 0}},
                 "contents": contents,
@@ -438,7 +503,7 @@ class Brain:
     # -- Ollama (local, no tool-use) -----------------------------------
 
     def _ask_ollama(self, user_text: str, model: str) -> str:
-        messages = [{"role": "system", "content": SYSTEM_PROMPT}]
+        messages = [{"role": "system", "content": self._system_prompt()}]
         messages.extend(
             {"role": t["role"], "content": t["text"]} for t in self._plain_history
         )
@@ -475,7 +540,7 @@ class Brain:
             payload = {
                 "model": config.ANTHROPIC_MODEL,
                 "max_tokens": 1024,
-                "system": SYSTEM_PROMPT,
+                "system": self._system_prompt(),
                 "messages": messages,
                 "tools": CLAUDE_TOOLS,
             }
@@ -515,7 +580,7 @@ class Brain:
     # -- OpenAI -----------------------------------------------------------
 
     def _ask_openai(self, user_text: str) -> str:
-        messages = [{"role": "system", "content": SYSTEM_PROMPT}]
+        messages = [{"role": "system", "content": self._system_prompt()}]
         messages.extend(
             {"role": t["role"], "content": t["text"]} for t in self._plain_history
         )

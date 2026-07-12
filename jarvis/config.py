@@ -75,6 +75,27 @@ REMINDERS_PATH = Path(
     )
 )
 
+# Persistent memory: JSONL log of past conversation turns (rehydrated on
+# startup) and a JSON fact store ("remember that ..."), both local files
+# (directories are created on first save).
+HISTORY_LOG_PATH = Path(
+    os.getenv(
+        "JARVIS_HISTORY_LOG_PATH",
+        str(Path(__file__).resolve().parent.parent / "jarvis_data" / "history.jsonl"),
+    )
+)
+FACTS_PATH = Path(
+    os.getenv(
+        "JARVIS_FACTS_PATH",
+        str(Path(__file__).resolve().parent.parent / "jarvis_data" / "facts.json"),
+    )
+)
+# Cap on stored facts (remember_fact warns instead of storing when full) and on
+# the size of the fact block injected into the system prompt, so it can't blow
+# the context window on small local models.
+MAX_FACTS = int(os.getenv("JARVIS_MAX_FACTS", "50"))
+MEMORY_BLOCK_MAX_CHARS = int(os.getenv("JARVIS_MEMORY_BLOCK_MAX_CHARS", "1500"))
+
 # Dashboard: optional OpenAI Admin key (sk-admin-...), used ONLY to display real
 # org-wide usage as a secondary figure on the OpenAI card (separate from the
 # regular OPENAI_API_KEY above, which is what JARVIS chats through).
