@@ -10,7 +10,7 @@ import json
 
 import httpx
 
-from . import config, memory, system_control
+from . import briefing, config, memory, system_control
 from .browser_control import BrowserController, BrowserError
 
 SYSTEM_PROMPT = (
@@ -34,6 +34,9 @@ SYSTEM_PROMPT = (
     "clipboard so you can answer questions about or summarize what the user copied (read_clipboard), and "
     "enter sleep mode with go_to_sleep when the user says to sleep, stop listening, or leave them alone — "
     "while asleep only the wake word or hotkey wakes you. "
+    "You can also speak a system report of CPU, memory, disk, GPU, and uptime (get_system_report), "
+    "deliver a daily briefing covering the time, weather, system health, and pending reminders "
+    "(daily_briefing), and take or read back quick notes (take_note, read_notes). "
     "After using a tool, briefly tell the user what you did or what you found. "
     "NEVER say you did something (opened a site, opened the dashboard, clicked, searched) "
     "unless you actually called the matching tool in this turn — if an action is warranted, "
@@ -316,7 +319,40 @@ DESKTOP_TOOLS = [
     },
 ]
 
-ALL_TOOLS = BROWSER_TOOLS + SYSTEM_TOOLS + SYSTEM_CONTROL_TOOLS + REMINDER_TOOLS + MEMORY_TOOLS + DESKTOP_TOOLS  # Gemini-shaped; others are derived from this
+BRIEFING_TOOLS = [
+    {
+        "name": "get_system_report",
+        "description": "Speak a one-paragraph system report: CPU, memory, C: disk, GPU (if present), "
+        "and uptime. Use when the user asks how the system/PC is doing and wants it spoken "
+        "aloud rather than shown on the dashboard.",
+        "parameters": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "daily_briefing",
+        "description": "Give the user's daily briefing in one spoken paragraph: greeting, current "
+        "time and date, the weather, a one-line system health check, and pending reminders. Use "
+        "when the user asks for their briefing, morning update, or what their day looks like.",
+        "parameters": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "take_note",
+        "description": "Save a short timestamped note to the user's notes file. Use when the user "
+        "says 'take a note', 'note that ...', or 'write this down'.",
+        "parameters": {
+            "type": "object",
+            "properties": {"text": {"type": "string", "description": "The note text to save, e.g. 'buy milk'"}},
+            "required": ["text"],
+        },
+    },
+    {
+        "name": "read_notes",
+        "description": "Read back the user's most recent saved notes (up to the last 10), newest "
+        "first. Use when the user asks to read their notes or what they noted down.",
+        "parameters": {"type": "object", "properties": {}},
+    },
+]
+
+ALL_TOOLS = BROWSER_TOOLS + SYSTEM_TOOLS + SYSTEM_CONTROL_TOOLS + REMINDER_TOOLS + MEMORY_TOOLS + DESKTOP_TOOLS + BRIEFING_TOOLS  # Gemini-shaped; others are derived from this
 
 OPENAI_TOOLS = [
     {"type": "function", "function": {"name": t["name"], "description": t["description"], "parameters": t["parameters"]}}
@@ -478,6 +514,14 @@ class Brain:
                 if self._desktop_services is None:
                     return "Clipboard access isn't available right now."
                 return self._desktop_services.read_clipboard()
+            if name == "get_system_report":
+                return briefing.get_system_report()
+            if name == "daily_briefing":
+                return briefing.daily_briefing(self._reminder_store)
+            if name == "take_note":
+                return briefing.take_note(**args)
+            if name == "read_notes":
+                return briefing.read_notes()
             if name == "go_to_sleep":
                 if self._sleep_callback is None:
                     return "Sleep mode isn't available right now."

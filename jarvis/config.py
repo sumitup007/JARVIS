@@ -75,6 +75,15 @@ REMINDERS_PATH = Path(
     )
 )
 
+# Voice notes: plain-text file where timestamped "take a note ..." lines are
+# appended (directory is created on first save).
+NOTES_PATH = Path(
+    os.getenv(
+        "JARVIS_NOTES_PATH",
+        str(Path(__file__).resolve().parent.parent / "jarvis_data" / "notes.txt"),
+    )
+)
+
 # Persistent memory: JSONL log of past conversation turns (rehydrated on
 # startup) and a JSON fact store ("remember that ..."), both local files
 # (directories are created on first save).
