@@ -308,8 +308,10 @@ def _set_volume_via_keys(level: int | None, direction: str | None,
     """Fallback: virtual volume keys. Each press moves volume by 2 of 100."""
     try:
         if mute is not None:
+            # The VK key can only toggle and this fallback can't read the
+            # current state — be honest instead of claiming "Muted"/"Unmuted".
             _press_key(VK_VOLUME_MUTE)
-            return "Toggled mute."
+            return "I pressed the mute toggle — the audio interface isn't available to confirm the state."
         if level is not None:
             percent = max(0, min(100, int(level)))
             for _ in range(50):

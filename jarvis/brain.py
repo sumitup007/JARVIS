@@ -376,7 +376,14 @@ class Brain:
         self._plain_history: list[dict] = memory.load_recent_turns(MAX_HISTORY_TURNS)
         self._browser: BrowserController | None = None
         self.last_backend: str | None = None
-        self.active_backend = self._resolve_backend(config.DEFAULT_BACKEND)
+        # A typo'd JARVIS_DEFAULT_BACKEND or empty JARVIS_LOCAL_MODELS must not
+        # crash startup — fall back to any backend that exists.
+        try:
+            self.active_backend = self._resolve_backend(config.DEFAULT_BACKEND)
+        except ValueError as exc:
+            fallback = (all_backend_ids() or ("gemini",))[0]
+            print(f"[Brain] {exc} — falling back to {fallback}")
+            self.active_backend = fallback
         self._show_dashboard_callback = show_dashboard_callback
         self._reminder_store = reminder_store
         self._desktop_services = desktop_services  # MainThreadServices (screenshots, clipboard)
@@ -417,10 +424,14 @@ class Brain:
             if config.LOCAL_MODELS:
                 return local_backend_id(config.LOCAL_MODELS[0])
             raise ValueError("No local models configured (JARVIS_LOCAL_MODELS is empty)")
-        if name in all_backend_ids():
-            return name
-        if name in config.LOCAL_MODELS:
-            return local_backend_id(name)
+        # Compare case-insensitively: the input was lowercased, but env-supplied
+        # LOCAL_MODELS entries may carry uppercase.
+        for backend_id in all_backend_ids():
+            if name == backend_id.lower():
+                return backend_id
+        for model in config.LOCAL_MODELS:
+            if name == model.lower():
+                return local_backend_id(model)
         raise ValueError(f"Unknown backend: {name}")
 
     def set_active_backend(self, name: str) -> None:

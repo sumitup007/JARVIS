@@ -2114,13 +2114,12 @@
     }
   };
 
+  let lastPillsHtml = "";
   function renderBrainPills(usageRows) {
     const container = document.getElementById("backend-pills");
     if (!container || !usageRows || usageRows.length === 0) return;
 
-    const scrollPos = container.scrollLeft;
-
-    container.innerHTML = usageRows.map(r => {
+    const html = usageRows.map(r => {
       const activeCls = r.active ? "active" : "";
       const disabled = r.clickable ? "" : "disabled";
       const title = r.clickable ? `Switch to ${r.name}` : "Not configured";
@@ -2129,17 +2128,26 @@
         <span class="active-indicator"></span>${r.name}${badge}</button>`;
     }).join("");
 
+    // Rebuilding every 1s tick destroys the button mid-click and swallows the
+    // press — only touch the DOM when something actually changed, and handle
+    // clicks via delegation so they survive rebuilds.
+    if (html === lastPillsHtml) return;
+    lastPillsHtml = html;
+
+    const scrollPos = container.scrollLeft;
+    container.innerHTML = html;
     container.scrollLeft = scrollPos;
 
-    // Bind click events
-    container.querySelectorAll(".pill-btn").forEach(btn => {
-      btn.addEventListener("click", () => {
-        if (btn.disabled) return;
+    if (!container.dataset.clickBound) {
+      container.dataset.clickBound = "1";
+      container.addEventListener("click", (e) => {
+        const btn = e.target.closest(".pill-btn");
+        if (!btn || btn.disabled) return;
         if (window.jarvisBridge) {
           window.jarvisBridge.set_backend(btn.dataset.backend);
         }
       });
-    });
+    }
   }
 
   // ---------- Console Output Dialogues ----------

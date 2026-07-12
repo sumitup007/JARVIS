@@ -114,6 +114,11 @@ class JarvisApp:
         self.worker.start()
 
     def _on_turn_finished(self) -> None:
+        # A sweep-tick announcement can start in the gap between the worker
+        # thread ending and this queued slot running — if it owns the mic now,
+        # leave resume/drain to _on_announcement_finished.
+        if self.announce_worker is not None and self.announce_worker.isRunning():
+            return
         # Announcements that came due mid-conversation were queued — speak the
         # backlog now (keeps voice activation suspended); otherwise release the mic.
         if self._announcement_queue:
@@ -211,7 +216,15 @@ class JarvisApp:
         self.text_worker = TextCommandWorker(self.brain, text)
         self.text_worker.reply_ready.connect(self._on_dashboard_reply)
         self.text_worker.error.connect(self._on_dashboard_error)
+        # Reminders that fire mid-command get queued (_is_busy is True) — drain
+        # the backlog when the command finishes, or they'd wait indefinitely.
+        self.text_worker.finished.connect(self._on_text_command_finished)
         self.text_worker.start()
+
+    def _on_text_command_finished(self) -> None:
+        announcing = self.announce_worker is not None and self.announce_worker.isRunning()
+        if self._announcement_queue and not announcing:
+            self._speak_announcement(self._announcement_queue.pop(0))
 
     def _on_dashboard_reply(self, reply: str) -> None:
         self.dashboard.bridge.reply_ready.emit(reply)

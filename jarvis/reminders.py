@@ -183,6 +183,7 @@ class ReminderStore(QObject):
         super().__init__(parent)
         self._path = path if path is not None else config.REMINDERS_PATH
         self._lock = threading.Lock()
+        self._save_lock = threading.Lock()  # serializes file writes across threads
         self._reminders: dict[str, dict] = {}  # id -> {id, message, due_time, created_at}
 
         missed = self._load()
@@ -196,18 +197,26 @@ class ReminderStore(QObject):
     # -- Persistence (call sites hold no assumptions about thread) ----------
 
     def _load(self) -> list[dict]:
-        """Load the JSON file; returns items that came due while JARVIS was off."""
+        """Load the JSON file; returns items that came due while JARVIS was off.
+
+        A corrupt or wrong-shape file (hand-edited, torn write) must never crash
+        startup — anything unusable is skipped or treated as an empty store.
+        """
         try:
             with open(self._path, encoding="utf-8") as fh:
                 items = json.load(fh).get("reminders", [])
-        except (OSError, ValueError):
+            if not isinstance(items, list):
+                return []
+        except Exception:  # noqa: BLE001 — a bad file must not take down startup
             return []
 
         now = time.time()
         missed: list[dict] = []
         with self._lock:
             for item in items:
-                if not isinstance(item, dict) or "message" not in item or "due_time" not in item:
+                if not isinstance(item, dict) or "message" not in item:
+                    continue
+                if not isinstance(item.get("due_time"), (int, float)):
                     continue
                 if item["due_time"] <= now:
                     missed.append(item)
@@ -222,14 +231,18 @@ class ReminderStore(QObject):
         """Write current state to disk. Call WITHOUT holding the lock."""
         with self._lock:
             items = sorted(self._reminders.values(), key=lambda r: r["due_time"])
-        try:
-            self._path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = self._path.with_suffix(".json.tmp")
-            with open(tmp, "w", encoding="utf-8") as fh:
-                json.dump({"reminders": items}, fh, indent=2)
-            tmp.replace(self._path)
-        except OSError as exc:
-            print(f"[Reminders] Couldn't save {self._path}: {exc}")
+        # Serialize writers: add/cancel run on worker threads while _sweep saves
+        # from the main thread — concurrent writes to the same tmp path corrupt
+        # the store (or PermissionError on Windows).
+        with self._save_lock:
+            try:
+                self._path.parent.mkdir(parents=True, exist_ok=True)
+                tmp = self._path.with_suffix(".json.tmp")
+                with open(tmp, "w", encoding="utf-8") as fh:
+                    json.dump({"reminders": items}, fh, indent=2)
+                tmp.replace(self._path)
+            except OSError as exc:
+                print(f"[Reminders] Couldn't save {self._path}: {exc}")
 
     # -- Firing (main thread only) ------------------------------------------
 
