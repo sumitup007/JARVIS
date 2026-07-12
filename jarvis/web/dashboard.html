@@ -239,6 +239,60 @@
   .status-dot.busy { background: var(--amber); box-shadow: 0 0 8px var(--amber); }
   .status-dot.red { background: var(--red); box-shadow: 0 0 8px var(--red); }
 
+  /* ---------- Notifications center + version tag ---------- */
+  .version-tag { font-size: 10px; color: var(--text-dim); letter-spacing: 1px; margin-left: 10px; }
+  .topbar-right { display: flex; align-items: center; gap: 12px; position: relative; }
+  .notif-bell {
+    position: relative; background: rgba(30, 41, 59, 0.7); border: 1px solid var(--card-border);
+    border-radius: 50%; width: 34px; height: 34px; color: var(--text-dim); cursor: pointer;
+    display: flex; align-items: center; justify-content: center; transition: var(--transition);
+  }
+  .notif-bell:hover { color: var(--text); }
+  .notif-badge {
+    position: absolute; top: -4px; right: -4px; min-width: 16px; height: 16px; border-radius: 8px;
+    background: var(--red); color: #fff; font-size: 10px; font-weight: 700;
+    display: flex; align-items: center; justify-content: center; padding: 0 4px;
+    box-shadow: 0 0 8px var(--red);
+  }
+  .notif-panel {
+    position: absolute; top: 42px; right: 0; width: 320px; max-height: 380px; overflow-y: auto;
+    background: var(--card-bg); border: 1px solid var(--card-border); border-radius: var(--border-radius);
+    box-shadow: var(--card-shadow-hover); z-index: 900; padding: 10px;
+  }
+  .notif-panel-title { font-size: 11px; font-weight: 700; letter-spacing: 2px; color: var(--text-dim); text-transform: uppercase; margin-bottom: 8px; }
+  .notif-row { padding: 8px; border-radius: 6px; cursor: default; border-bottom: 1px solid rgba(148,163,184,0.08); }
+  .notif-row:last-child { border-bottom: none; }
+  .notif-row.has-body { cursor: pointer; }
+  .notif-row.has-body:hover { background: rgba(148,163,184,0.08); }
+  .notif-row .notif-title { font-size: 12px; color: var(--text); }
+  .notif-row.unread .notif-title { font-weight: 700; }
+  .notif-row .notif-meta { font-size: 10px; color: var(--text-dim); margin-top: 2px; letter-spacing: 1px; }
+  .notif-kind-release .notif-meta::before { content: "WHAT'S NEW · "; color: var(--cyan); }
+  .notif-kind-reminder .notif-meta::before { content: "REMINDER · "; color: var(--amber); }
+  .notif-kind-error .notif-meta::before { content: "ERROR · "; color: var(--red); }
+  .notif-empty { font-size: 12px; color: var(--text-dim); padding: 8px; }
+
+  .notes-modal-overlay {
+    position: fixed; inset: 0; background: rgba(2, 8, 16, 0.75); z-index: 1000;
+    display: flex; align-items: center; justify-content: center;
+  }
+  .notes-modal {
+    width: min(760px, 90vw); max-height: 82vh; display: flex; flex-direction: column;
+    background: var(--card-bg); border: 1px solid var(--card-border); border-radius: var(--border-radius);
+    box-shadow: var(--card-shadow-hover);
+  }
+  .notes-modal-head {
+    display: flex; align-items: center; justify-content: space-between; padding: 14px 18px;
+    border-bottom: 1px solid var(--card-border); font-size: 12px; font-weight: 700;
+    letter-spacing: 2px; color: var(--text-dim); text-transform: uppercase;
+  }
+  .notes-modal-close { background: none; border: none; color: var(--text-dim); font-size: 14px; cursor: pointer; }
+  .notes-modal-close:hover { color: var(--text); }
+  .notes-modal-body {
+    margin: 0; padding: 16px 18px; overflow-y: auto; white-space: pre-wrap;
+    font-family: var(--font-mono); font-size: 12px; line-height: 1.55; color: var(--text);
+  }
+
   /* ---------- Core Card (Good Evening, Time, Ring) ---------- */
   .core-card {
     grid-area: core;
@@ -1334,10 +1388,32 @@
       <div class="logo-area">
         <div class="logo-icon"></div>
         <div class="logo-text">J·A·R·V·I·S</div>
+        <span class="version-tag" id="version-tag"></span>
       </div>
-      <div class="status-pill">
-        <span class="status-dot" id="online-dot"></span>
-        <span id="online-text">STATUS</span>
+      <div class="topbar-right">
+        <div class="status-pill">
+          <span class="status-dot" id="online-dot"></span>
+          <span id="online-text">STATUS</span>
+        </div>
+        <button class="notif-bell" id="notif-bell" title="Notifications">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"></path><path d="M13.73 21a2 2 0 0 1-3.46 0"></path></svg>
+          <span class="notif-badge" id="notif-badge" style="display:none">0</span>
+        </button>
+        <div class="notif-panel" id="notif-panel" style="display:none">
+          <div class="notif-panel-title">Notifications</div>
+          <div id="notif-list"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Release notes / notification body modal -->
+    <div class="notes-modal-overlay" id="notes-modal" style="display:none">
+      <div class="notes-modal">
+        <div class="notes-modal-head">
+          <span id="notes-modal-title">Release notes</span>
+          <button class="notes-modal-close" id="notes-modal-close">✕</button>
+        </div>
+        <pre class="notes-modal-body" id="notes-modal-body"></pre>
       </div>
     </div>
 
@@ -2112,7 +2188,82 @@
     if (data.usage) {
       renderDetailedUsage(data.usage);
     }
+
+    // Version tag + notifications center
+    if (data.version) {
+      document.getElementById("version-tag").textContent = data.version;
+    }
+    renderNotifications(data.notifications || []);
   };
+
+  // ---------- Notifications center ----------
+  let lastNotifHtml = "";
+  let notifCache = [];
+
+  function renderNotifications(items) {
+    notifCache = items;
+    const badge = document.getElementById("notif-badge");
+    const unread = items.filter(n => !n.read).length;
+    badge.style.display = unread > 0 ? "flex" : "none";
+    badge.textContent = unread;
+
+    const list = document.getElementById("notif-list");
+    const html = items.length === 0
+      ? '<div class="notif-empty">Nothing yet.</div>'
+      : items.map(n => {
+          const unreadCls = n.read ? "" : "unread";
+          const bodyCls = n.body ? "has-body" : "";
+          return `<div class="notif-row notif-kind-${n.kind} ${unreadCls} ${bodyCls}" data-id="${n.id}">
+            <div class="notif-title">${escapeHtml(n.title)}</div>
+            <div class="notif-meta">${n.time}${n.body ? " · click to open" : ""}</div>
+          </div>`;
+        }).join("");
+    if (html === lastNotifHtml) return;
+    lastNotifHtml = html;
+    list.innerHTML = html;
+  }
+
+  function escapeHtml(s) {
+    const div = document.createElement("div");
+    div.textContent = s == null ? "" : String(s);
+    return div.innerHTML;
+  }
+
+  function openNotesModal(title, body) {
+    document.getElementById("notes-modal-title").textContent = title;
+    document.getElementById("notes-modal-body").textContent = body;
+    document.getElementById("notes-modal").style.display = "flex";
+  }
+
+  (function bindNotifUi() {
+    const bell = document.getElementById("notif-bell");
+    const panel = document.getElementById("notif-panel");
+    bell.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const showing = panel.style.display !== "none";
+      panel.style.display = showing ? "none" : "block";
+      if (!showing && window.jarvisBridge) {
+        window.jarvisBridge.mark_notifications_read();
+      }
+    });
+    document.addEventListener("click", (e) => {
+      if (!panel.contains(e.target) && e.target !== bell) panel.style.display = "none";
+    });
+    document.getElementById("notif-list").addEventListener("click", (e) => {
+      const row = e.target.closest(".notif-row.has-body");
+      if (!row) return;
+      const item = notifCache.find(n => String(n.id) === row.dataset.id);
+      if (item) openNotesModal(item.kind === "release" ? "Release notes" : item.title, item.body);
+    });
+    document.getElementById("notes-modal-close").addEventListener("click", () => {
+      document.getElementById("notes-modal").style.display = "none";
+    });
+    document.getElementById("notes-modal").addEventListener("click", (e) => {
+      if (e.target === document.getElementById("notes-modal")) {
+        document.getElementById("notes-modal").style.display = "none";
+      }
+    });
+  })();
 
   let lastPillsHtml = "";
   function renderBrainPills(usageRows) {

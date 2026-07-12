@@ -130,6 +130,7 @@ class JarvisApp:
 
     def _on_reminder_announce(self, text: str) -> None:
         print(f"[Reminder] {text}")
+        self.dashboard.add_notification(text, kind="reminder")
         if self._is_busy():
             # A turn (or another announcement) owns the mic/speakers — queue it.
             self._announcement_queue.append(text)
@@ -203,6 +204,7 @@ class JarvisApp:
         self._on_state_changed("error")
         self.overlay.setToolTip(message)
         self.dashboard.set_last_error(message)
+        self.dashboard.add_notification(message[:80], body=message, kind="error")
         self.dashboard.bridge.reply_ready.emit(f"⚠ {message}")
 
     def _on_activation_error(self, message: str) -> None:
@@ -237,6 +239,7 @@ class JarvisApp:
         self._on_state_changed("error")
         self.overlay.setToolTip(message)
         self.dashboard.set_last_error(message)
+        self.dashboard.add_notification(message[:80], body=message, kind="error")
         self.dashboard.bridge.reply_ready.emit(f"⚠ {message}")
 
     def _handle_backend_switch(self, name: str) -> None:

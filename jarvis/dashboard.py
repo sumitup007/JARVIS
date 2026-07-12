@@ -15,9 +15,10 @@ from PyQt6.QtWebChannel import QWebChannel
 from PyQt6.QtWebEngineWidgets import QWebEngineView
 from PyQt6.QtWidgets import QVBoxLayout, QWidget
 
-from . import ai_usage, config, weather
+from . import ai_usage, config, version, weather
 
 HTML_PATH = Path(__file__).resolve().parent / "web" / "dashboard.html"
+RELEASE_NOTES_PATH = Path(__file__).resolve().parent.parent / "docs" / "RELEASE_NOTES.md"
 
 FAST_REFRESH_MS = 1000  # clock, CPU/mem/disk(C:)/net
 SLOW_REFRESH_MS = 4000  # top processes, projects, subsystems
@@ -65,6 +66,12 @@ class DashboardBridge(QObject):
         super().__init__(parent)
         self.command_handler = None  # set by main.py once the brain exists
         self.backend_handler = None  # set by main.py once the brain exists
+        self.notifications_read_handler = None  # set by SystemDashboard itself
+
+    @pyqtSlot()
+    def mark_notifications_read(self) -> None:
+        if self.notifications_read_handler is not None:
+            self.notifications_read_handler()
 
     @pyqtSlot(str)
     def submit_command(self, text: str) -> None:
@@ -116,6 +123,17 @@ class SystemDashboard(QWidget):
         self._weather_cache = {"available": False, "note": "not checked yet"}
         self._ollama_tags_cache: set[str] | None = None
         self._ollama_tags_time = 0.0
+
+        # Notifications center (bell in the HUD top bar). Session-scoped list;
+        # the "What's new" entry carries the full release notes as its body.
+        self._notifications: list[dict] = []
+        self._notification_seq = 0
+        self.bridge.notifications_read_handler = self._mark_notifications_read
+        self.add_notification(
+            f"What's new in JARVIS {version.version_string()}",
+            body=self._load_release_notes(),
+            kind="release",
+        )
 
         self.open_requested.connect(self._show_and_raise)
 
@@ -171,6 +189,32 @@ class SystemDashboard(QWidget):
 
     def set_last_error(self, message: str | None) -> None:
         self._last_error = message
+
+    # -- Notifications center -------------------------------------------------
+
+    @staticmethod
+    def _load_release_notes() -> str:
+        try:
+            return RELEASE_NOTES_PATH.read_text(encoding="utf-8")
+        except OSError:
+            return "Release notes file not found (docs/RELEASE_NOTES.md)."
+
+    def add_notification(self, title: str, body: str = "", kind: str = "info") -> None:
+        """Main-thread only (all current callers are). kind: release|reminder|error|info."""
+        self._notification_seq += 1
+        self._notifications.insert(0, {
+            "id": self._notification_seq,
+            "time": datetime.datetime.now().strftime("%I:%M %p"),
+            "title": title,
+            "body": body,
+            "kind": kind,
+            "read": False,
+        })
+        del self._notifications[50:]  # keep the panel bounded
+
+    def _mark_notifications_read(self) -> None:
+        for item in self._notifications:
+            item["read"] = True
 
     def set_live_transcript(self, text: str) -> None:
         """Mirror in-progress speech recognition into the command line's input box."""
@@ -229,6 +273,8 @@ class SystemDashboard(QWidget):
             "weather": self._weather_cache,
             # Every fast tick so the card's countdowns stay live.
             "reminders": self._reminder_store.dashboard_rows() if self._reminder_store else [],
+            "version": version.version_string(),
+            "notifications": self._notifications,
         }
 
         if do_slow:
