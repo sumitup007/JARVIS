@@ -2062,9 +2062,10 @@
       thinking: "THINKING",
       speaking: "SPEAKING",
       speaking_local: "SPEAKING",
+      sleeping: "Asleep. Say 'hey jarvis' to wake me.",
       error: "ERROR"
     }[state] || state;
-    if (ringStateText) ringStateText.textContent = voiceText.toUpperCase();
+    if (ringStateText) ringStateText.textContent = state === "sleeping" ? voiceText : voiceText.toUpperCase();
 
     // Status pill dot updates
     if (onlineDot && onlineText) {

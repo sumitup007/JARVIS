@@ -2,16 +2,32 @@
 
 import sys
 
+from PyQt6.QtCore import QObject, pyqtSignal
 from PyQt6.QtWidgets import QApplication
 
 from .brain import Brain
 from .conversation_worker import AnnounceWorker, ConversationWorker, TextCommandWorker
 from .dashboard import SystemDashboard
+from .desktop_services import MainThreadServices
+from .hotkeys import GlobalHotkeyFilter
 from .overlay import JarvisOverlay
 from .reminders import ReminderStore
 from .voice_activation import VoiceActivationListener
 
 DEFAULT_TOOLTIP = 'JARVIS — click to talk, double-clap or "hey jarvis" also works'
+
+# Activation sources allowed to wake JARVIS from sleep mode.
+WAKE_CAPABLE_ACTIVATIONS = ("wake_word", "hotkey")
+
+
+class _AppSignals(QObject):
+    """Cross-thread requests into JarvisApp (which isn't a QObject itself).
+
+    Brain tools run on worker threads; emitting these signals delivers the
+    call queued onto the main thread where JarvisApp's state lives.
+    """
+
+    sleep_requested = pyqtSignal()
 
 
 class JarvisApp:
@@ -25,9 +41,14 @@ class JarvisApp:
         self.voice_activation = VoiceActivationListener()
         self.dashboard = SystemDashboard()
         self.reminder_store = ReminderStore()  # main thread: owns the QTimer scheduling
+        self.desktop_services = MainThreadServices()  # main thread: screenshots + clipboard
+        self._signals = _AppSignals()
+        self._signals.sleep_requested.connect(self._enter_sleep)  # queued from worker threads
         self.brain = Brain(
             show_dashboard_callback=self.dashboard.request_open,
             reminder_store=self.reminder_store,
+            desktop_services=self.desktop_services,
+            sleep_callback=self._signals.sleep_requested.emit,
         )
         self.dashboard.attach(
             brain=self.brain,
@@ -42,6 +63,17 @@ class JarvisApp:
         self._announcement_queue: list[str] = []
         self._jarvis_state = "idle"
         self._dashboard_visible = False
+        self._asleep = False  # sleep/privacy mode: only wake word or hotkey activates
+
+        # Global hotkeys: Ctrl+Alt+J = talk, Ctrl+Alt+D = dashboard. Registered
+        # here (the QApplication exists), unregistered on quit; a failed
+        # registration only prints a warning inside register().
+        self.hotkeys = GlobalHotkeyFilter()
+        self.app.installNativeEventFilter(self.hotkeys)
+        self.hotkeys.register()
+        self.hotkeys.hotkey_talk.connect(lambda: self.start_turn("hotkey"))
+        self.hotkeys.hotkey_dashboard.connect(self.dashboard.request_open)
+        self.app.aboutToQuit.connect(self.hotkeys.unregister)
 
         self.overlay.activated.connect(self.start_turn)
         self.overlay.quit_requested.connect(self.app.quit)
@@ -64,6 +96,10 @@ class JarvisApp:
             return
 
         activation_method = args[0] if args else "click"
+        if self._asleep:
+            if activation_method not in WAKE_CAPABLE_ACTIVATIONS:
+                return  # asleep: claps and orb clicks are ignored
+            self._wake_up()
         self.dashboard.set_last_activation(activation_method)
 
         self.voice_activation.suspend()
@@ -110,10 +146,29 @@ class JarvisApp:
         else:
             self.voice_activation.resume()
 
+    # -- Sleep / privacy mode ----------------------------------------------
+
+    def _enter_sleep(self) -> None:
+        """Main thread (queued from the go_to_sleep brain tool on a worker)."""
+        self._asleep = True
+        self.dashboard.set_jarvis_state("sleeping")
+        print("[JARVIS] Sleep mode on — say \"hey jarvis\" or press Ctrl+Alt+J to wake me.")
+
+    def _wake_up(self) -> None:
+        self._asleep = False
+        self.dashboard.set_jarvis_state("idle")
+        print("[JARVIS] Awake.")
+
     def _on_state_changed(self, state: str) -> None:
         self._jarvis_state = state
         self.overlay.set_state(state)
-        self.dashboard.set_jarvis_state(state)
+        # While asleep, idle shows as "sleeping" on the dashboard (the turn that
+        # spoke "Going to sleep..." ends with an idle transition — don't let it
+        # clobber the sleeping status).
+        if self._asleep and state == "idle":
+            self.dashboard.set_jarvis_state("sleeping")
+        else:
+            self.dashboard.set_jarvis_state(state)
         self._update_overlay_visibility()
 
     def _on_dashboard_visibility_changed(self, visible: bool) -> None:

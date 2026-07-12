@@ -30,7 +30,11 @@ SYSTEM_PROMPT = (
     "(pass the user's time phrase verbatim), list them, and cancel them — JARVIS will announce "
     "each one aloud when it's due. You also have persistent memory that survives restarts: when the "
     "user asks you to remember, forget, or list facts about them, use the remember_fact, forget_fact, "
-    "and list_memories tools. After using a tool, briefly tell the user what you did or what you found. "
+    "and list_memories tools. You can also take a screenshot of the screen (take_screenshot), read the "
+    "clipboard so you can answer questions about or summarize what the user copied (read_clipboard), and "
+    "enter sleep mode with go_to_sleep when the user says to sleep, stop listening, or leave them alone — "
+    "while asleep only the wake word or hotkey wakes you. "
+    "After using a tool, briefly tell the user what you did or what you found. "
     "NEVER say you did something (opened a site, opened the dashboard, clicked, searched) "
     "unless you actually called the matching tool in this turn — if an action is warranted, "
     "call the tool first, then describe the result. "
@@ -288,7 +292,31 @@ MEMORY_TOOLS = [
     },
 ]
 
-ALL_TOOLS = BROWSER_TOOLS + SYSTEM_TOOLS + SYSTEM_CONTROL_TOOLS + REMINDER_TOOLS + MEMORY_TOOLS  # Gemini-shaped; others are derived from this
+DESKTOP_TOOLS = [
+    {
+        "name": "take_screenshot",
+        "description": "Capture a screenshot of the entire screen and save it as a PNG in the "
+        "user's Pictures/JARVIS folder. Use whenever the user asks for a screenshot or to "
+        "capture/grab the screen.",
+        "parameters": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "read_clipboard",
+        "description": "Read the current text contents of the Windows clipboard. Use when the "
+        "user asks what's on the clipboard, or to summarize, explain, translate, or answer "
+        "questions about something they just copied — read it first, then answer.",
+        "parameters": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "go_to_sleep",
+        "description": "Put JARVIS into sleep/privacy mode: claps and orb clicks are ignored "
+        "until the user says the wake word ('hey jarvis') or presses the global hotkey. Use "
+        "when the user says to go to sleep, stop listening, or leave them alone.",
+        "parameters": {"type": "object", "properties": {}},
+    },
+]
+
+ALL_TOOLS = BROWSER_TOOLS + SYSTEM_TOOLS + SYSTEM_CONTROL_TOOLS + REMINDER_TOOLS + MEMORY_TOOLS + DESKTOP_TOOLS  # Gemini-shaped; others are derived from this
 
 OPENAI_TOOLS = [
     {"type": "function", "function": {"name": t["name"], "description": t["description"], "parameters": t["parameters"]}}
@@ -302,7 +330,8 @@ CLAUDE_TOOLS = [
 
 
 class Brain:
-    def __init__(self, show_dashboard_callback=None, reminder_store=None) -> None:
+    def __init__(self, show_dashboard_callback=None, reminder_store=None,
+                 desktop_services=None, sleep_callback=None) -> None:
         # Plain-text turn history, provider-agnostic — each backend converts this
         # into its own message format per request. Tool-call bookkeeping stays
         # local to a single ask() call and isn't preserved across turns/backends.
@@ -314,6 +343,8 @@ class Brain:
         self.active_backend = self._resolve_backend(config.DEFAULT_BACKEND)
         self._show_dashboard_callback = show_dashboard_callback
         self._reminder_store = reminder_store
+        self._desktop_services = desktop_services  # MainThreadServices (screenshots, clipboard)
+        self._sleep_callback = sleep_callback  # thread-safe: main.py wires it to a queued signal
         self.usage = {
             name: {"requests": 0, "input_tokens": 0, "output_tokens": 0}
             for name in all_backend_ids()
@@ -439,6 +470,19 @@ class Brain:
                     return "System Performance dashboard isn't available right now."
                 self._show_dashboard_callback()
                 return "System Performance dashboard opened."
+            if name == "take_screenshot":
+                if self._desktop_services is None:
+                    return "Screenshots aren't available right now."
+                return self._desktop_services.take_screenshot()
+            if name == "read_clipboard":
+                if self._desktop_services is None:
+                    return "Clipboard access isn't available right now."
+                return self._desktop_services.read_clipboard()
+            if name == "go_to_sleep":
+                if self._sleep_callback is None:
+                    return "Sleep mode isn't available right now."
+                self._sleep_callback()
+                return "Going to sleep. Say 'hey jarvis' when you need me."
             browser = self._get_browser()
             method = getattr(browser, name)
             return method(**args)
