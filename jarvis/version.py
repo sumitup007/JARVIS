@@ -6,8 +6,8 @@ git tags). The dashboard's notifications center shows this version and opens
 the release notes from its "What's new" entry.
 """
 
-__version__ = "0.2.0"
-VERSION_NAME = "Hands, Clock & Memory"
+__version__ = "0.2.1"
+VERSION_NAME = "Picture Perfect"
 VERSION_DATE = "2026-07-12"
 
 

@@ -196,6 +196,12 @@
     align-items: center;
     justify-content: space-between;
     padding: 14px 24px;
+    /* Every .card's backdrop-filter creates a stacking context, so the
+       notifications dropdown's own z-index is trapped inside the topbar's
+       context — lift the whole topbar above sibling cards so the open panel
+       always stays on top of them. */
+    position: relative;
+    z-index: 500;
   }
   .logo-area {
     display: flex;
@@ -256,8 +262,10 @@
   }
   .notif-panel {
     position: absolute; top: 42px; right: 0; width: 320px; max-height: 380px; overflow-y: auto;
-    background: var(--card-bg); border: 1px solid var(--card-border); border-radius: var(--border-radius);
-    box-shadow: var(--card-shadow-hover); z-index: 900; padding: 10px;
+    /* Solid (not var(--card-bg)): the dropdown floats over other cards, and a
+       translucent background lets their text bleed through it. */
+    background: #0c1524; border: 1px solid var(--card-border); border-radius: var(--border-radius);
+    box-shadow: 0 18px 40px rgba(0, 0, 0, 0.55); z-index: 900; padding: 10px;
   }
   .notif-panel-title { font-size: 11px; font-weight: 700; letter-spacing: 2px; color: var(--text-dim); text-transform: uppercase; margin-bottom: 8px; }
   .notif-row { padding: 8px; border-radius: 6px; cursor: default; border-bottom: 1px solid rgba(148,163,184,0.08); }
@@ -291,6 +299,26 @@
   .notes-modal-body {
     margin: 0; padding: 16px 18px; overflow-y: auto; white-space: pre-wrap;
     font-family: var(--font-mono); font-size: 12px; line-height: 1.55; color: var(--text);
+  }
+  /* Markdown mode (release notes): rendered HTML instead of raw text */
+  .notes-modal-body.md { white-space: normal; font-family: "Segoe UI", sans-serif; font-size: 13px; }
+  .notes-modal-body.md h2, .notes-modal-body.md h3, .notes-modal-body.md h4 {
+    color: var(--text); letter-spacing: 1px; margin: 14px 0 6px 0;
+  }
+  .notes-modal-body.md h2 { font-size: 16px; }
+  .notes-modal-body.md h3 { font-size: 14px; color: var(--cyan); }
+  .notes-modal-body.md h4 { font-size: 12.5px; }
+  .notes-modal-body.md p { margin: 4px 0; }
+  .notes-modal-body.md ul { margin: 4px 0 8px 20px; padding: 0; }
+  .notes-modal-body.md li { margin: 3px 0; }
+  .notes-modal-body.md hr { border: none; border-top: 1px solid var(--card-border); margin: 12px 0; }
+  .notes-modal-body.md code {
+    font-family: var(--font-mono); font-size: 11.5px; background: rgba(148,163,184,0.12);
+    padding: 1px 5px; border-radius: 4px;
+  }
+  .notes-modal-body.md .md-img {
+    display: block; max-width: 100%; border-radius: 8px; margin: 10px 0;
+    border: 1px solid var(--card-border); box-shadow: var(--card-shadow);
   }
 
   /* ---------- Core Card (Good Evening, Time, Ring) ---------- */
@@ -2229,9 +2257,52 @@
     return div.innerHTML;
   }
 
-  function openNotesModal(title, body) {
+  // Minimal markdown renderer for the release notes: headings, bold, inline
+  // code, lists, hr, images, line breaks. Input is HTML-escaped first, so only
+  // the tags we generate here can reach the DOM.
+  function renderMarkdown(md) {
+    const esc = escapeHtml(md);
+    const lines = esc.split(/\r?\n/);
+    const out = [];
+    let inList = false;
+    for (const raw of lines) {
+      let line = raw;
+      const img = line.match(/^!\[([^\]]*)\]\(([^)]+)\)\s*$/);
+      if (img) {
+        if (inList) { out.push("</ul>"); inList = false; }
+        out.push(`<img class="md-img" src="${img[2]}" alt="${img[1]}" loading="lazy">`);
+        continue;
+      }
+      line = line
+        .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+        .replace(/`([^`]+)`/g, "<code>$1</code>");
+      const li = line.match(/^\s*[-*]\s+(.*)$/);
+      if (li) {
+        if (!inList) { out.push("<ul>"); inList = true; }
+        out.push(`<li>${li[1]}</li>`);
+        continue;
+      }
+      if (inList) { out.push("</ul>"); inList = false; }
+      const h = line.match(/^(#{1,4})\s+(.*)$/);
+      if (h) { out.push(`<h${h[1].length + 1}>${h[2]}</h${h[1].length + 1}>`); continue; }
+      if (/^\s*---+\s*$/.test(line)) { out.push("<hr>"); continue; }
+      if (line.trim() === "") { out.push("<br>"); continue; }
+      out.push(`<p>${line}</p>`);
+    }
+    if (inList) out.push("</ul>");
+    return out.join("\n");
+  }
+
+  function openNotesModal(title, body, isMarkdown) {
     document.getElementById("notes-modal-title").textContent = title;
-    document.getElementById("notes-modal-body").textContent = body;
+    const bodyEl = document.getElementById("notes-modal-body");
+    if (isMarkdown) {
+      bodyEl.classList.add("md");
+      bodyEl.innerHTML = renderMarkdown(body);
+    } else {
+      bodyEl.classList.remove("md");
+      bodyEl.textContent = body;
+    }
     document.getElementById("notes-modal").style.display = "flex";
   }
 
@@ -2253,7 +2324,11 @@
       const row = e.target.closest(".notif-row.has-body");
       if (!row) return;
       const item = notifCache.find(n => String(n.id) === row.dataset.id);
-      if (item) openNotesModal(item.kind === "release" ? "Release notes" : item.title, item.body);
+      if (item) openNotesModal(
+        item.kind === "release" ? "Release notes" : item.title,
+        item.body,
+        item.kind === "release",  // release notes are markdown (with pictures)
+      );
     });
     document.getElementById("notes-modal-close").addEventListener("click", () => {
       document.getElementById("notes-modal").style.display = "none";

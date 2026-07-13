@@ -195,9 +195,14 @@ class SystemDashboard(QWidget):
     @staticmethod
     def _load_release_notes() -> str:
         try:
-            return RELEASE_NOTES_PATH.read_text(encoding="utf-8")
+            text = RELEASE_NOTES_PATH.read_text(encoding="utf-8")
         except OSError:
             return "Release notes file not found (docs/RELEASE_NOTES.md)."
+        # Image links are written relative to docs/ (so they render on GitHub);
+        # the HUD page lives at jarvis/web/, so rewrite them to absolute
+        # file:// URLs for the in-app markdown view.
+        docs_url = RELEASE_NOTES_PATH.parent.as_uri()
+        return text.replace("](img/", f"]({docs_url}/img/")
 
     def add_notification(self, title: str, body: str = "", kind: str = "info") -> None:
         """Main-thread only (all current callers are). kind: release|reminder|error|info."""

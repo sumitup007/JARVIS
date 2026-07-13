@@ -7,6 +7,38 @@ notifications center; each release is also a git tag (`v0.2.0`, ...).
 
 ---
 
+## v0.2.1 — "Picture Perfect" (2026-07-12)
+
+The HUD, in pictures — and every local model you own, configured automatically.
+
+![The JARVIS HUD dashboard](img/dashboard.png)
+
+### New features
+
+1. **Pictures in the release notes** — this page now renders as rich text with
+   real screenshots (the "What's new" view in the notifications center renders
+   markdown, images included).
+2. **All local models auto-configured** — every model installed in Ollama is
+   discovered at startup and becomes a switchable backend button; nothing to
+   list by hand (`JARVIS_LOCAL_MODELS` now only pins an order/subset if you
+   want one). Pull a new model, restart JARVIS, and it's there.
+3. **The orb's wardrobe** — for the curious, its four states:
+
+![Orb states: idle, listening, thinking, speaking](img/orb-states.png)
+
+### Bug fixes
+
+- The notifications dropdown could be painted over by the cards below it
+  (every card creates its own stacking layer); the top bar now stacks above
+  them and the panel got an opaque background so nothing bleeds through:
+
+![Notifications dropdown over the telemetry card](img/notifications.png)
+
+- Local-model discovery tolerates Ollama's slow first-request warm-up after
+  login instead of silently falling back to a hardcoded model list.
+
+---
+
 ## v0.2.0 — "Hands, Clock & Memory" (2026-07-12)
 
 JARVIS now runs your PC, your clock, and never forgets. Built by a full agent

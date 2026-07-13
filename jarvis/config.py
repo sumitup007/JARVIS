@@ -15,15 +15,44 @@ OLLAMA_MODEL = os.getenv("JARVIS_OLLAMA_MODEL", "llama3.2:3b")
 OLLAMA_TIMEOUT_SEC = float(os.getenv("JARVIS_OLLAMA_TIMEOUT", "180"))
 
 # Local models offered as switchable backends on the dashboard (all served by
-# the local Ollama runtime — each gets its own button). Comma-separated.
-LOCAL_MODELS = [
-    m.strip()
-    for m in os.getenv(
-        "JARVIS_LOCAL_MODELS",
-        "llama3.2:3b,llama3.2:1b,qwen2.5:1.5b,gemma3:4b",
-    ).split(",")
-    if m.strip()
-]
+# the local Ollama runtime — each gets its own button).
+#
+# Every model installed in Ollama is discovered and configured automatically at
+# startup. JARVIS_LOCAL_MODELS (comma-separated) pins an explicit order/subset
+# first, with any additionally installed models appended; if Ollama is
+# unreachable at startup, the well-known set below is used so the dashboard
+# still renders sensible (disabled) buttons.
+_FALLBACK_LOCAL_MODELS = "llama3.2:3b,llama3.2:1b,qwen2.5:1.5b,gemma3:4b"
+
+
+def _discover_local_models() -> list[str]:
+    env_models = [
+        m.strip() for m in os.getenv("JARVIS_LOCAL_MODELS", "").split(",") if m.strip()
+    ]
+    installed: list[str] = []
+    try:
+        import httpx
+
+        # Generous timeout: the very first request after login triggers
+        # Ollama's lazy server start, which can take a few seconds. When
+        # Ollama isn't installed at all the connection is refused instantly,
+        # so this doesn't delay startup on machines without it.
+        response = httpx.get(f"{OLLAMA_HOST}/api/tags", timeout=8.0)
+        response.raise_for_status()
+        installed = [m["name"] for m in response.json().get("models", []) if m.get("name")]
+    except Exception:  # noqa: BLE001 — Ollama down/absent must not break startup
+        pass
+
+    if env_models:
+        return env_models + [m for m in installed if m not in env_models]
+    if installed:
+        # Stable ordering: the configured default model first, then by name.
+        installed.sort(key=lambda m: (m != OLLAMA_MODEL, m.lower()))
+        return installed
+    return [m.strip() for m in _FALLBACK_LOCAL_MODELS.split(",")]
+
+
+LOCAL_MODELS = _discover_local_models()
 
 ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY", "")
 ANTHROPIC_MODEL = os.getenv("JARVIS_ANTHROPIC_MODEL", "claude-sonnet-5")

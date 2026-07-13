@@ -4,7 +4,9 @@ A desktop take on Tony Stark's JARVIS for Windows: a glowing orb and a
 full-screen HUD, always a "hey jarvis" away. It talks, listens, remembers,
 runs your PC, browses for you, and keeps its own release notes.
 
-Current version: **v0.2.0 — "Hands, Clock & Memory"** (see
+![The JARVIS HUD dashboard](docs/img/dashboard.png)
+
+Current version: **v0.2.1 — "Picture Perfect"** (see
 [docs/RELEASE_NOTES.md](docs/RELEASE_NOTES.md) for the full versioned
 changelog — every release has a codename with its new features and bug fixes,
 and a matching git tag).
@@ -24,10 +26,11 @@ and a matching git tag).
    command console on the dashboard reaches the same brain silently.
 
 ### Pick its brain
-5. **Seven switchable AI backends**: Gemini, Claude, and OpenAI in the cloud,
-   plus four local Ollama models (llama3.2:3b/1b, qwen2.5:1.5b, gemma3:4b) —
-   each a one-click button on the dashboard showing live token usage. The
-   orb flashes green/red when a local model is speaking.
+5. **Switchable AI backends**: Gemini, Claude, and OpenAI in the cloud, plus
+   **every local model installed in Ollama, discovered and configured
+   automatically at startup** — each a one-click button on the dashboard
+   showing live token usage. The orb flashes green/red when a local model is
+   speaking.
 6. **Benchmarked locally**: [docs/BENCHMARKS.md](docs/BENCHMARKS.md) has real
    tokens/sec numbers for every local model measured on this machine's GPU.
 7. **Persistent memory**: conversations survive restarts, and "remember that
@@ -105,7 +108,11 @@ ollama pull qwen2.5:1.5b
 ollama pull gemma3:4b
 ```
 
-Models you skip simply show as disabled buttons on the dashboard.
+**Every model installed in Ollama is auto-discovered at startup** and becomes
+a backend button — the pulls above are just this machine's benchmarked
+starter set (see docs/BENCHMARKS.md). Pull anything else and restart JARVIS
+to use it; if Ollama is unreachable, well-known models show as disabled
+buttons instead.
 
 ### 5. Configuration
 
