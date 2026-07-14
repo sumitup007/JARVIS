@@ -10,7 +10,7 @@ import json
 
 import httpx
 
-from . import briefing, config, memory, system_control
+from . import briefing, config, knowledge, memory, system_control, weather
 from .browser_control import BrowserController, BrowserError
 
 SYSTEM_PROMPT = (
@@ -37,6 +37,9 @@ SYSTEM_PROMPT = (
     "You can also speak a system report of CPU, memory, disk, GPU, and uptime (get_system_report), "
     "deliver a daily briefing covering the time, weather, system health, and pending reminders "
     "(daily_briefing), and take or read back quick notes (take_note, read_notes). "
+    "For information, NEVER guess: use lookup_wikipedia for factual who/what questions, get_news "
+    "for headlines, get_weather_forecast for future weather, and calculate/convert_units for any "
+    "arithmetic or unit conversion — these are exact where your own math may not be. "
     "After using a tool, briefly tell the user what you did or what you found. "
     "NEVER say you did something (opened a site, opened the dashboard, clicked, searched) "
     "unless you actually called the matching tool in this turn — if an action is warranted, "
@@ -352,7 +355,64 @@ BRIEFING_TOOLS = [
     },
 ]
 
-ALL_TOOLS = BROWSER_TOOLS + SYSTEM_TOOLS + SYSTEM_CONTROL_TOOLS + REMINDER_TOOLS + MEMORY_TOOLS + DESKTOP_TOOLS + BRIEFING_TOOLS  # Gemini-shaped; others are derived from this
+KNOWLEDGE_TOOLS = [
+    {
+        "name": "lookup_wikipedia",
+        "description": "Look up a person, place, thing, or concept on Wikipedia and speak a short "
+        "grounded summary. ALWAYS use this for factual 'who/what is X' questions instead of "
+        "answering from memory — it prevents wrong guesses.",
+        "parameters": {
+            "type": "object",
+            "properties": {"query": {"type": "string", "description": "Topic to look up, e.g. 'Nikola Tesla'"}},
+            "required": ["query"],
+        },
+    },
+    {
+        "name": "get_news",
+        "description": "Read the current top news headlines aloud, optionally filtered to a topic. "
+        "Use whenever the user asks what's happening, the news, or headlines about something.",
+        "parameters": {
+            "type": "object",
+            "properties": {"topic": {"type": "string", "description": "Optional topic filter, e.g. 'technology'"}},
+        },
+    },
+    {
+        "name": "calculate",
+        "description": "Do exact arithmetic (including percentages like '18% of 2350', sqrt, powers). "
+        "ALWAYS use this for any math instead of computing in your head — it is exact.",
+        "parameters": {
+            "type": "object",
+            "properties": {"expression": {"type": "string", "description": "Arithmetic expression, e.g. '18% of 2350' or 'sqrt(144)'"}},
+            "required": ["expression"],
+        },
+    },
+    {
+        "name": "convert_units",
+        "description": "Convert between everyday units: pounds/kilograms/grams/ounces/stone, "
+        "miles/kilometers/meters/feet/inches, gallons/liters, mph/kmh, Fahrenheit/Celsius.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "value": {"type": "number", "description": "The quantity to convert"},
+                "from_unit": {"type": "string", "description": "Unit to convert from, e.g. 'pounds'"},
+                "to_unit": {"type": "string", "description": "Unit to convert to, e.g. 'kg'"},
+            },
+            "required": ["value", "from_unit", "to_unit"],
+        },
+    },
+    {
+        "name": "get_weather_forecast",
+        "description": "Spoken weather forecast (high/low, conditions, chance of rain) for today, "
+        "tomorrow, or a weekday within the next week. Use for any 'will it rain / what's the "
+        "weather going to be' question; plain current conditions are in the daily briefing.",
+        "parameters": {
+            "type": "object",
+            "properties": {"day": {"type": "string", "description": "'today', 'tomorrow', or a weekday name; default today"}},
+        },
+    },
+]
+
+ALL_TOOLS = BROWSER_TOOLS + SYSTEM_TOOLS + SYSTEM_CONTROL_TOOLS + REMINDER_TOOLS + MEMORY_TOOLS + DESKTOP_TOOLS + BRIEFING_TOOLS + KNOWLEDGE_TOOLS  # Gemini-shaped; others are derived from this
 
 OPENAI_TOOLS = [
     {"type": "function", "function": {"name": t["name"], "description": t["description"], "parameters": t["parameters"]}}
@@ -488,6 +548,14 @@ class Brain:
         "wipe_memory": memory.wipe_all,
     }
 
+    _KNOWLEDGE_HANDLERS = {
+        "lookup_wikipedia": knowledge.lookup_wikipedia,
+        "get_news": knowledge.get_news,
+        "calculate": knowledge.calculate,
+        "convert_units": knowledge.convert_units,
+        "get_weather_forecast": weather.get_weather_forecast,
+    }
+
     def _system_prompt(self) -> str:
         """System prompt for this request: SYSTEM_PROMPT plus the stored-facts
         block (bounded; empty when nothing is remembered)."""
@@ -505,6 +573,9 @@ class Brain:
                     # A full wipe should also drop the in-RAM context, or the
                     # "forgotten" turns would live on until the next restart.
                     self._plain_history.clear()
+                return handler(**args)
+            handler = self._KNOWLEDGE_HANDLERS.get(name)
+            if handler is not None:
                 return handler(**args)
             if name in ("set_reminder", "list_reminders", "cancel_reminder"):
                 if self._reminder_store is None:

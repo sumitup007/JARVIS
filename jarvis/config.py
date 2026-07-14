@@ -142,3 +142,9 @@ OPENAI_ADMIN_KEY = os.getenv("OPENAI_ADMIN_KEY", "")
 # Dashboard: weather widget. Location is guessed from your public IP (free,
 # no key). Units: "fahrenheit" or "celsius".
 WEATHER_UNITS = os.getenv("JARVIS_WEATHER_UNITS", "fahrenheit").strip().lower()
+
+# News headlines: comma-separated RSS/Atom feed URLs. Empty = the built-in
+# defaults in jarvis/knowledge.py (BBC News + Ars Technica).
+NEWS_FEEDS = tuple(
+    u.strip() for u in os.getenv("JARVIS_NEWS_FEEDS", "").split(",") if u.strip()
+)

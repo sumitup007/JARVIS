@@ -86,3 +86,72 @@ def fetch_weather() -> dict:
         }
     except Exception as exc:  # noqa: BLE001
         return {"available": False, "note": f"Weather unavailable: {exc}"}
+
+
+# -- Daily forecast (PRD-2 F6) --------------------------------------------------
+
+_WEEKDAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
+
+
+def _resolve_forecast_day(day: str | None) -> tuple[int, str] | None:
+    """(offset in days from today, spoken label) for 'today'/'tomorrow'/a weekday.
+
+    Open-Meteo's daily API covers 7 days from today; a weekday name means the
+    NEXT occurrence of that weekday (today counts as offset 0). None if the
+    phrase isn't understood.
+    """
+    import datetime
+
+    text = " ".join(str(day or "today").lower().split())
+    text = text.removeprefix("on ").removeprefix("next ").strip()
+    if text in ("", "today", "now"):
+        return 0, "today"
+    if text == "tomorrow":
+        return 1, "tomorrow"
+    if text in _WEEKDAYS:
+        today_idx = datetime.date.today().weekday()
+        offset = (_WEEKDAYS.index(text) - today_idx) % 7
+        label = "today" if offset == 0 else f"on {text.capitalize()}"
+        return offset, label
+    return None
+
+
+def get_weather_forecast(day: str | None = None) -> str:
+    """Brain tool: spoken one-sentence forecast for today/tomorrow/a weekday."""
+    resolved = _resolve_forecast_day(day)
+    if resolved is None:
+        return (f"I can give you a forecast for today, tomorrow, or a weekday "
+                f"within the next week — not '{day}'.")
+    offset, label = resolved
+    try:
+        loc = _get_location()
+        response = httpx.get(
+            "https://api.open-meteo.com/v1/forecast",
+            params={
+                "latitude": loc["lat"],
+                "longitude": loc["lon"],
+                "daily": "temperature_2m_max,temperature_2m_min,"
+                         "precipitation_probability_max,weather_code",
+                "forecast_days": 7,
+                "temperature_unit": config.WEATHER_UNITS,
+                "timezone": "auto",
+            },
+            timeout=10.0,
+        )
+        response.raise_for_status()
+        daily = response.json()["daily"]
+
+        condition, _icon = WMO_CONDITIONS.get(daily["weather_code"][offset], ("mixed weather", ""))
+        high = round(daily["temperature_2m_max"][offset])
+        low = round(daily["temperature_2m_min"][offset])
+        rain = daily.get("precipitation_probability_max", [None] * 7)[offset]
+        unit = "degrees" if config.WEATHER_UNITS == "fahrenheit" else "degrees Celsius"
+
+        sentence = (f"{label.capitalize()} in {loc.get('city', 'your area')} expect "
+                    f"{condition.lower()}, with a high of {high} and a low of {low} {unit}")
+        if rain is not None:
+            sentence += f", and a {round(rain)} percent chance of precipitation"
+        return sentence + "."
+    except Exception as exc:  # noqa: BLE001
+        print(f"[weather] forecast failed: {exc}")
+        return "I couldn't reach the weather service for a forecast right now."

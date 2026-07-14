@@ -165,9 +165,23 @@ def daily_briefing(reminder_store=None) -> str:
         reminders = _reminders_sentence(reminder_store)
         if reminders:
             parts.append(reminders)
+        headline = _news_clause()
+        if headline:
+            parts.append(headline)
         return " ".join(parts)
     except Exception as exc:  # noqa: BLE001
         return f"I couldn't put your briefing together: {exc}"
+
+
+def _news_clause() -> str:
+    """One optional news line for the briefing; empty string when feeds fail."""
+    try:
+        from . import knowledge  # local import: keeps briefing usable without knowledge
+
+        headline = knowledge.get_top_headline()
+        return f"In the news: {headline}." if headline else ""
+    except Exception:  # noqa: BLE001 — news must never break the briefing
+        return ""
 
 
 # -- Voice notes ----------------------------------------------------------------
