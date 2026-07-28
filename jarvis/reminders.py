@@ -70,6 +70,148 @@ _REWRITES = (
     ("a couple", "2"),
 )
 
+# -- Recurrence ("every day at 9 am", "every monday at 6 pm") -----------------
+# The reminder dict gains an optional "repeat" field:
+#   None                                                  -> one-shot (legacy)
+#   {"kind": "daily"|"weekly"|"weekdays",
+#    "time": "HH:MM", "weekday": 0-6 or None}             -> recurring
+# Absence of the key keeps old one-shot reminders (and old reminders.json
+# files) working unchanged.
+_WEEKDAY_NAMES = [
+    "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday",
+]
+_WEEKDAYS = {
+    "monday": 0, "mon": 0,
+    "tuesday": 1, "tues": 1, "tue": 1,
+    "wednesday": 2, "wed": 2,
+    "thursday": 3, "thurs": 3, "thur": 3, "thu": 3,
+    "friday": 4, "fri": 4,
+    "saturday": 5, "sat": 5,
+    "sunday": 6, "sun": 6,
+}
+_RECURRENCE_TRIGGER_RE = re.compile(r"\b(everyday|every|each|daily|weekly)\b", re.IGNORECASE)
+_WEEKDAY_RE = re.compile(
+    r"\b(" + "|".join(sorted(_WEEKDAYS, key=len, reverse=True)) + r")s?\b", re.IGNORECASE
+)
+
+
+def _extract_clock(text: str) -> tuple[int, int] | None:
+    """Pull the first real clock time ("9 am", "07:30", "at 6 pm") from `text`.
+
+    A bare number (no "at/by", no ":MM", no am/pm) does not count, so
+    "every 20 minutes" doesn't get mistaken for 8:20-style clock times.
+    Returns (hour_24, minute) or None.
+    """
+    for clock in _CLOCK_RE.finditer(text):
+        has_at, minute_str, meridiem_raw = clock.group(1), clock.group(3), clock.group(4)
+        if not (has_at or minute_str or meridiem_raw):
+            continue
+        hour = int(clock.group(2))
+        minute = int(minute_str or 0)
+        meridiem = (meridiem_raw or "").replace(".", "").lower()
+        if minute > 59:
+            return None
+        if meridiem:
+            if not 1 <= hour <= 12:
+                return None
+            if meridiem == "pm" and hour != 12:
+                hour += 12
+            elif meridiem == "am" and hour == 12:
+                hour = 0
+        elif not 0 <= hour <= 23:
+            return None
+        return hour, minute
+    return None
+
+
+def _valid_repeat(repeat) -> bool:
+    """True when `repeat` is a well-formed recurrence spec (defensive on load)."""
+    if not isinstance(repeat, dict):
+        return False
+    if repeat.get("kind") not in ("daily", "weekly", "weekdays"):
+        return False
+    time_str = repeat.get("time")
+    if not isinstance(time_str, str) or not re.fullmatch(r"\d{1,2}:\d{2}", time_str):
+        return False
+    hh, mm = (int(p) for p in time_str.split(":"))
+    if not (0 <= hh <= 23 and 0 <= mm <= 59):
+        return False
+    if repeat["kind"] == "weekly" and repeat.get("weekday") not in range(7):
+        return False
+    return True
+
+
+def _next_occurrence(repeat: dict, after: float) -> float:
+    """First epoch strictly after `after` that matches the recurrence spec."""
+    hh, mm = (int(p) for p in repeat["time"].split(":"))
+    candidate = datetime.fromtimestamp(after).replace(
+        hour=hh, minute=mm, second=0, microsecond=0
+    )
+    kind = repeat["kind"]
+    for _ in range(8):  # bounded: at most a week ahead + the strict-after step
+        ok = candidate.timestamp() > after
+        if kind == "weekdays":
+            ok = ok and candidate.weekday() < 5
+        elif kind == "weekly":
+            ok = ok and candidate.weekday() == repeat["weekday"]
+        if ok:
+            return candidate.timestamp()
+        candidate += timedelta(days=1)
+    return candidate.timestamp()
+
+
+def _time_display(time_str: str) -> str:
+    hh, mm = (int(p) for p in time_str.split(":"))
+    return datetime(2000, 1, 1, hh, mm).strftime("%I:%M %p").lstrip("0")
+
+
+def _recurrence_display(repeat: dict) -> str:
+    """Human phrasing: 'every day at 9:00 AM', 'every Monday at 6:00 PM'."""
+    at = _time_display(repeat["time"])
+    kind = repeat["kind"]
+    if kind == "weekdays":
+        return f"every weekday at {at}"
+    if kind == "weekly":
+        return f"every {_WEEKDAY_NAMES[repeat['weekday']]} at {at}"
+    return f"every day at {at}"
+
+
+def parse_recurrence(phrase: str, now: float | None = None):
+    """Parse a recurring phrase into (repeat_spec, first_due_epoch).
+
+    Recognises "every day/each day/daily at <time>", "every <weekday> at
+    <time>", and "every weekday at <time>". Returns None when the phrase isn't
+    a recognised recurrence (so callers fall back to the one-shot parser) or
+    when it looks recurring but has no parseable clock time (so the tool can
+    ask a clarifying question).
+    """
+    if not phrase or not phrase.strip():
+        return None
+    now = time.time() if now is None else now
+    text = phrase.strip().lower()
+    for old, new in _REWRITES:
+        text = text.replace(old, new)
+    if not _RECURRENCE_TRIGGER_RE.search(text):
+        return None
+    clock = _extract_clock(text)
+    if clock is None:
+        return None
+    hour, minute = clock
+    time_str = f"{hour:02d}:{minute:02d}"
+
+    weekday_match = _WEEKDAY_RE.search(text)
+    if weekday_match:
+        spec = {
+            "kind": "weekly",
+            "time": time_str,
+            "weekday": _WEEKDAYS[weekday_match.group(1).lower()],
+        }
+    elif re.search(r"\bweek\s?day", text) or "work day" in text or "workday" in text:
+        spec = {"kind": "weekdays", "time": time_str, "weekday": None}
+    else:
+        spec = {"kind": "daily", "time": time_str, "weekday": None}
+    return spec, _next_occurrence(spec, now)
+
 
 def _amount_value(token: str) -> float | None:
     token = token.lower()
@@ -218,13 +360,25 @@ class ReminderStore(QObject):
                     continue
                 if not isinstance(item.get("due_time"), (int, float)):
                     continue
+                # Drop a malformed recurrence rather than choke on it — the
+                # reminder then behaves as a one-shot.
+                if item.get("repeat") is not None and not _valid_repeat(item["repeat"]):
+                    item.pop("repeat", None)
                 if item["due_time"] <= now:
                     missed.append(item)
+                    repeat = item.get("repeat")
+                    if repeat is not None:
+                        # Recurring: announce ONE missed occurrence, then roll
+                        # forward to the next future one (never spam N days).
+                        item.setdefault("id", uuid.uuid4().hex[:8])
+                        item["due_time"] = _next_occurrence(repeat, now)
+                        self._reminders[item["id"]] = item
+                    # A one-shot missed item is announced once and dropped.
                 else:
                     item.setdefault("id", uuid.uuid4().hex[:8])
                     self._reminders[item["id"]] = item
         if missed:
-            self._save()  # drop the missed ones from disk right away
+            self._save()  # persist the rolled-forward / dropped items right away
         return missed
 
     def _save(self) -> None:
@@ -253,14 +407,26 @@ class ReminderStore(QObject):
     def _sweep(self) -> None:
         now = time.time()
         with self._lock:
-            due = [r for r in self._reminders.values() if r["due_time"] <= now]
+            due = sorted(
+                (r for r in self._reminders.values() if r["due_time"] <= now),
+                key=lambda r: r["due_time"],
+            )
+            # Snapshot fire order/messages BEFORE mutating due_time on recurring
+            # ones (rescheduling would otherwise reshuffle the sort).
+            announcements = [item["message"] for item in due]
             for item in due:
-                del self._reminders[item["id"]]
+                repeat = item.get("repeat")
+                if repeat is not None:
+                    # Recurring: reschedule the next occurrence instead of
+                    # deleting, so it fires again next day/week/weekday.
+                    item["due_time"] = _next_occurrence(repeat, now)
+                else:
+                    del self._reminders[item["id"]]
         if not due:
             return
         self._save()
-        for item in sorted(due, key=lambda r: r["due_time"]):
-            self.announce.emit(f"Reminder: {item['message']}")
+        for message in announcements:
+            self.announce.emit(f"Reminder: {message}")
 
     # -- Thread-safe API for brain tools -------------------------------------
 
@@ -268,6 +434,26 @@ class ReminderStore(QObject):
         message = (message or "").strip()
         if not message:
             return "What should the reminder say?"
+
+        # Try recurring first ("every day at 9 am"); fall back to a one-shot.
+        recurrence = parse_recurrence(time_phrase or "")
+        if recurrence is not None:
+            repeat, due_time = recurrence
+            item = {
+                "id": uuid.uuid4().hex[:8],
+                "message": message,
+                "due_time": due_time,
+                "created_at": time.time(),
+                "repeat": repeat,
+            }
+            with self._lock:
+                self._reminders[item["id"]] = item
+            self._save()
+            return (
+                f"Reminder set — I'll remind you to {message} "
+                f"{_recurrence_display(repeat)}."
+            )
+
         due_time = parse_time_phrase(time_phrase or "")
         if due_time is None:
             return CLARIFY_REPLY
@@ -295,10 +481,19 @@ class ReminderStore(QObject):
         if not items:
             return "You have no reminders or timers set."
         now = time.time()
-        lines = [
-            f"{r['message']} (in {format_duration(r['due_time'] - now)}, at {_due_display(r['due_time'])})"
-            for r in items
-        ]
+        lines = []
+        for r in items:
+            repeat = r.get("repeat")
+            if repeat is not None:
+                lines.append(
+                    f"{r['message']}, {_recurrence_display(repeat)} "
+                    f"(next {_due_display(r['due_time'])})"
+                )
+            else:
+                lines.append(
+                    f"{r['message']} (in {format_duration(r['due_time'] - now)}, "
+                    f"at {_due_display(r['due_time'])})"
+                )
         count = len(items)
         plural = "reminder" if count == 1 else "reminders"
         return f"You have {count} {plural}: " + "; ".join(lines)
@@ -330,6 +525,11 @@ class ReminderStore(QObject):
                 "message": r["message"],
                 "due_in_seconds": max(0, int(r["due_time"] - now)),
                 "due_display": _due_display(r["due_time"]),
+                # Empty string for one-shots; recurrence phrase for recurring
+                # ones so the dashboard can show a "recurring" badge/label.
+                "recurrence": (
+                    _recurrence_display(r["repeat"]) if r.get("repeat") is not None else ""
+                ),
             }
             for r in items
         ]

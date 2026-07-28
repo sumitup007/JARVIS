@@ -1,10 +1,12 @@
 """Entry point: floating JARVIS icon, click / clap-twice / "hey jarvis" to talk."""
 
 import sys
+import time
 
 from PyQt6.QtCore import QObject, pyqtSignal
 from PyQt6.QtWidgets import QApplication
 
+from . import config
 from .brain import Brain
 from .conversation_worker import AnnounceWorker, ConversationWorker, TextCommandWorker
 from .dashboard import SystemDashboard
@@ -12,7 +14,11 @@ from .desktop_services import MainThreadServices
 from .hotkeys import GlobalHotkeyFilter
 from .overlay import JarvisOverlay
 from .reminders import ReminderStore
+from .tray import JarvisTray
 from .voice_activation import VoiceActivationListener
+
+# Error toasts are throttled so a flapping backend can't spam balloons.
+ERROR_TOAST_MIN_INTERVAL_SEC = 30.0
 
 DEFAULT_TOOLTIP = 'JARVIS — click to talk, double-clap or "hey jarvis" also works'
 
@@ -40,6 +46,7 @@ class JarvisApp:
         self.overlay = JarvisOverlay()
         self.voice_activation = VoiceActivationListener()
         self.dashboard = SystemDashboard()
+        self.tray = JarvisTray()  # system-tray presence + toast notifications
         self.reminder_store = ReminderStore()  # main thread: owns the QTimer scheduling
         self.desktop_services = MainThreadServices()  # main thread: screenshots + clipboard
         self._signals = _AppSignals()
@@ -64,6 +71,7 @@ class JarvisApp:
         self._jarvis_state = "idle"
         self._dashboard_visible = False
         self._asleep = False  # sleep/privacy mode: only wake word or hotkey activates
+        self._last_error_toast = 0.0  # throttles error toasts (see _maybe_error_toast)
 
         # Global hotkeys: Ctrl+Alt+J = talk, Ctrl+Alt+D = dashboard. Registered
         # here (the QApplication exists), unregistered on quit; a failed
@@ -74,6 +82,12 @@ class JarvisApp:
         self.hotkeys.hotkey_talk.connect(lambda: self.start_turn("hotkey"))
         self.hotkeys.hotkey_dashboard.connect(self.dashboard.request_open)
         self.app.aboutToQuit.connect(self.hotkeys.unregister)
+
+        # Tray menu/icon drive the same code paths as the orb/hotkeys.
+        self.tray.talk_requested.connect(lambda: self.start_turn("tray"))
+        self.tray.dashboard_requested.connect(self.dashboard.request_open)
+        self.tray.sleep_toggled.connect(self._on_tray_sleep_toggled)
+        self.tray.quit_requested.connect(self.app.quit)
 
         self.overlay.activated.connect(self.start_turn)
         self.overlay.quit_requested.connect(self.app.quit)
@@ -131,6 +145,9 @@ class JarvisApp:
     def _on_reminder_announce(self, text: str) -> None:
         print(f"[Reminder] {text}")
         self.dashboard.add_notification(text, kind="reminder")
+        # Reminders toast even while asleep — sleep silences chatter, not alarms.
+        if config.TOASTS_ENABLED:
+            self.tray.notify("Reminder", text, kind="reminder")
         if self._is_busy():
             # A turn (or another announcement) owns the mic/speakers — queue it.
             self._announcement_queue.append(text)
@@ -154,27 +171,37 @@ class JarvisApp:
 
     # -- Sleep / privacy mode ----------------------------------------------
 
+    def _on_tray_sleep_toggled(self, checked: bool) -> None:
+        """Tray 'Sleep' menu toggled — drive the same sleep/wake paths."""
+        if checked and not self._asleep:
+            self._enter_sleep()
+        elif not checked and self._asleep:
+            self._wake_up()
+
     def _enter_sleep(self) -> None:
         """Main thread (queued from the go_to_sleep brain tool on a worker)."""
         self._asleep = True
         self.dashboard.set_jarvis_state("sleeping")
+        self.tray.set_sleep_checked(True)
+        self.tray.set_state("sleeping")
         print("[JARVIS] Sleep mode on — say \"hey jarvis\" or press Ctrl+Alt+J to wake me.")
 
     def _wake_up(self) -> None:
         self._asleep = False
         self.dashboard.set_jarvis_state("idle")
+        self.tray.set_sleep_checked(False)
+        self.tray.set_state("idle")
         print("[JARVIS] Awake.")
 
     def _on_state_changed(self, state: str) -> None:
         self._jarvis_state = state
         self.overlay.set_state(state)
-        # While asleep, idle shows as "sleeping" on the dashboard (the turn that
-        # spoke "Going to sleep..." ends with an idle transition — don't let it
-        # clobber the sleeping status).
-        if self._asleep and state == "idle":
-            self.dashboard.set_jarvis_state("sleeping")
-        else:
-            self.dashboard.set_jarvis_state(state)
+        # While asleep, idle shows as "sleeping" on the dashboard/tray (the turn
+        # that spoke "Going to sleep..." ends with an idle transition — don't let
+        # it clobber the sleeping status).
+        display_state = "sleeping" if (self._asleep and state == "idle") else state
+        self.dashboard.set_jarvis_state(display_state)
+        self.tray.set_state(display_state)
         self._update_overlay_visibility()
 
     def _on_dashboard_visibility_changed(self, visible: bool) -> None:
@@ -199,12 +226,23 @@ class JarvisApp:
         self.dashboard.set_last_error(None)
         self.dashboard.bridge.reply_ready.emit(reply)
 
+    def _maybe_error_toast(self, message: str) -> None:
+        """Toast a backend/tool error, throttled and suppressed while asleep."""
+        if not config.TOASTS_ENABLED or self._asleep:
+            return
+        now = time.time()
+        if now - self._last_error_toast < ERROR_TOAST_MIN_INTERVAL_SEC:
+            return
+        self._last_error_toast = now
+        self.tray.notify("JARVIS error", message[:200], kind="error")
+
     def _on_turn_error(self, message: str) -> None:
         print(f"[JARVIS error] {message}")
         self._on_state_changed("error")
         self.overlay.setToolTip(message)
         self.dashboard.set_last_error(message)
         self.dashboard.add_notification(message[:80], body=message, kind="error")
+        self._maybe_error_toast(message)
         self.dashboard.bridge.reply_ready.emit(f"⚠ {message}")
 
     def _on_activation_error(self, message: str) -> None:
@@ -240,6 +278,7 @@ class JarvisApp:
         self.overlay.setToolTip(message)
         self.dashboard.set_last_error(message)
         self.dashboard.add_notification(message[:80], body=message, kind="error")
+        self._maybe_error_toast(message)
         self.dashboard.bridge.reply_ready.emit(f"⚠ {message}")
 
     def _handle_backend_switch(self, name: str) -> None:

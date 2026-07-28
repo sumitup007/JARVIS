@@ -148,3 +148,9 @@ WEATHER_UNITS = os.getenv("JARVIS_WEATHER_UNITS", "fahrenheit").strip().lower()
 NEWS_FEEDS = tuple(
     u.strip() for u in os.getenv("JARVIS_NEWS_FEEDS", "").split(",") if u.strip()
 )
+
+# System-tray toast notifications (fired reminders + backend/tool errors). On
+# by default; set JARVIS_TOASTS=0 to silence the native balloons.
+TOASTS_ENABLED = os.getenv("JARVIS_TOASTS", "1").strip().lower() not in (
+    "0", "false", "no", "off", "",
+)

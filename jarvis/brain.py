@@ -27,7 +27,8 @@ SYSTEM_PROMPT = (
     "running. You can also control this PC directly via tools: open or close applications, "
     "set/mute the system volume, control media playback (play/pause, next, previous), and "
     "lock the screen. You can set spoken reminders, timers, and alarms with the set_reminder tool "
-    "(pass the user's time phrase verbatim), list them, and cancel them — JARVIS will announce "
+    "(pass the user's time phrase verbatim, including recurring ones like 'every day at 9 am' or "
+    "'every weekday at 8:15'), list them, and cancel them — JARVIS will announce "
     "each one aloud when it's due. You also have persistent memory that survives restarts: when the "
     "user asks you to remember, forget, or list facts about them, use the remember_fact, forget_fact, "
     "and list_memories tools. You can also take a screenshot of the screen (take_screenshot), read the "
@@ -231,9 +232,10 @@ REMINDER_TOOLS = [
     {
         "name": "set_reminder",
         "description": "Set a spoken reminder, timer, or alarm. Pass the user's time phrase verbatim "
-        "(relative like 'in 20 minutes' / '5 minutes' / 'in 2 hours', or absolute like 'at 6:30 pm', "
-        "'at 18:30', 'tomorrow at 7 am') and the message to announce. If the time can't be parsed, "
-        "the tool returns a clarifying question — relay it to the user.",
+        "(relative like 'in 20 minutes' / '5 minutes' / 'in 2 hours', absolute like 'at 6:30 pm', "
+        "'at 18:30', 'tomorrow at 7 am', or recurring like 'every day at 9 am', 'daily at 07:30', "
+        "'every monday at 6 pm', 'every weekday at 8:15') and the message to announce. If the time "
+        "can't be parsed, the tool returns a clarifying question — relay it to the user.",
         "parameters": {
             "type": "object",
             "properties": {
