@@ -2079,20 +2079,20 @@
         const dotCls = r.status === "ONLINE" ? "" : (r.status === "BUSY" ? "busy" : "red");
         return `<div class="list-row" style="display: flex; align-items: center; justify-content: space-between; padding: 8px 0; border-bottom: 1px solid rgba(255,255,255,0.05);">
           <div class="list-main" style="display: flex; flex-direction: column;">
-            <div class="list-title" style="font-size: 13px; font-weight: 500; color: var(--text);">${r.title}</div>
-            <div class="list-sub" style="font-size: 11px; color: var(--text-dim); margin-top: 2px;">${r.sub || ""}</div>
+            <div class="list-title" style="font-size: 13px; font-weight: 500; color: var(--text);">${escapeHtmlText(r.title)}</div>
+            <div class="list-sub" style="font-size: 11px; color: var(--text-dim); margin-top: 2px;">${escapeHtmlText(r.sub || "")}</div>
           </div>
           <div class="status-pill" style="padding: 4px 10px; font-size: 10px; font-weight: 600; box-shadow: none;">
-            <span class="status-dot ${dotCls}"></span>${r.status}
+            <span class="status-dot ${dotCls}"></span>${escapeHtmlText(r.status)}
           </div>
         </div>`;
       }
       return `<div class="list-row" style="display: flex; align-items: center; justify-content: space-between; padding: 8px 0; border-bottom: 1px solid rgba(255,255,255,0.05);">
         <div class="list-main" style="display: flex; flex-direction: column;">
-          <div class="list-title" style="font-size: 13px; font-weight: 500; color: var(--text);">${r.title}</div>
-          <div class="list-sub" style="font-size: 11px; color: var(--text-dim); margin-top: 2px;">${r.sub || ""}</div>
+          <div class="list-title" style="font-size: 13px; font-weight: 500; color: var(--text);">${escapeHtmlText(r.title)}</div>
+          <div class="list-sub" style="font-size: 11px; color: var(--text-dim); margin-top: 2px;">${escapeHtmlText(r.sub || "")}</div>
         </div>
-        <div style="font-family: var(--font-mono); font-size: 12px; color: var(--text-dim);">${r.right || ""}</div>
+        <div style="font-family: var(--font-mono); font-size: 12px; color: var(--text-dim);">${escapeHtmlText(r.right || "")}</div>
       </div>`;
     }).join("");
   }
@@ -2103,15 +2103,15 @@
     container.innerHTML = usageRows.map(r => {
       if (!r.available) {
         return `<div class="usage-row" style="margin-bottom: 14px; font-size: 12px;">
-          <div style="font-weight: 600; color: var(--text-dim); margin-bottom: 4px;">${r.name}</div>
-          <div style="font-size: 11px; color: var(--text-dim); font-style: italic;">${r.note}</div>
+          <div style="font-weight: 600; color: var(--text-dim); margin-bottom: 4px;">${escapeHtmlText(r.name)}</div>
+          <div style="font-size: 11px; color: var(--text-dim); font-style: italic;">${escapeHtmlText(r.note)}</div>
         </div>`;
       }
       const val = r.pct || 0;
       return `<div class="usage-row" style="margin-bottom: 14px; font-size: 12px;">
         <div style="display: flex; justify-content: space-between; margin-bottom: 4px;">
-          <span style="font-weight: 600; color: var(--text);">${r.name}</span>
-          <span style="color: var(--text-dim); font-size: 11px;">${r.figure}</span>
+          <span style="font-weight: 600; color: var(--text);">${escapeHtmlText(r.name)}</span>
+          <span style="color: var(--text-dim); font-size: 11px;">${escapeHtmlText(r.figure)}</span>
         </div>
         <div class="tel-bar-track">
           <div class="tel-bar-fill" style="width: ${val}%;"></div>
@@ -2308,7 +2308,7 @@
       const w = data.weather;
       const el = document.getElementById("weather-line");
       if (w.available) {
-        el.innerHTML = `<span class="weather-icon">${w.icon}</span>${Math.round(w.temp)}${w.unit_symbol} · ${w.condition} · ${w.city}`;
+        el.innerHTML = `<span class="weather-icon">${escapeHtmlText(w.icon)}</span>${Math.round(Number(w.temp))}${escapeHtmlText(w.unit_symbol)} · ${escapeHtmlText(w.condition)} · ${escapeHtmlText(w.city)}`;
       } else {
         el.textContent = w.note || "Weather unavailable";
       }
@@ -2596,17 +2596,19 @@
       const badge = r.available ? ` (${r.name === 'OPENAI' ? 'Active' : 'Configured'})` : "";
       let label = r.name, style = "", extraCls = "";
       if (r.download_pct != null) {
+        const pct = Math.max(0, Math.min(100, Number(r.download_pct) || 0));
         extraCls = "downloading";
         // Downloading: the pill itself fills up as a progress bar.
-        label += ` · ${r.download_pct}%`;
-        style = ` style="background: linear-gradient(90deg, rgba(14,165,233,0.32) ${r.download_pct}%, rgba(30,41,59,0.7) ${r.download_pct}%)"`;
+        label += ` · ${pct}%`;
+        style = ` style="background: linear-gradient(90deg, rgba(14,165,233,0.32) ${pct}%, rgba(30,41,59,0.7) ${pct}%)"`;
         title = `Downloading ${r.name}…`;
       } else if (r.downloadable) {
         label = `⬇ ${label}`;
         title = `Download ${r.name}, then switch to it`;
       }
-      return `<button class="pill-btn ${activeCls} ${extraCls}" data-backend="${r.backend}" ${disabled} title="${title}"${style}>
-        <span class="active-indicator"></span>${label}${badge}</button>`;
+      // Model names come from Ollama / .env: escape everything put into HTML.
+      return `<button class="pill-btn ${activeCls} ${extraCls}" data-backend="${escapeHtmlText(r.backend)}" ${disabled} title="${escapeHtmlText(title)}"${style}>
+        <span class="active-indicator"></span>${escapeHtmlText(label)}${badge}</button>`;
     }).join("");
 
     // Rebuilding every 1s tick destroys the button mid-click and swallows the
@@ -2636,7 +2638,14 @@
     const feed = document.getElementById("cmd-reply");
     const line = document.createElement("div");
     line.className = `console-line ${who.toLowerCase()}`;
-    line.innerHTML = `<span class="speaker">${who}:</span> <span>${text}</span>`;
+    // Replies can echo web pages, so they are untrusted: build nodes with
+    // textContent, never innerHTML (this page can send commands to JARVIS).
+    const speaker = document.createElement("span");
+    speaker.className = "speaker";
+    speaker.textContent = `${who}:`;
+    const body = document.createElement("span");
+    body.textContent = text == null ? "" : String(text);
+    line.append(speaker, " ", body);
     feed.appendChild(line);
     feed.scrollTop = feed.scrollHeight;
   };
@@ -2842,7 +2851,7 @@
         if (isFuture) cls += ' future-cell';
         const bg = done ? habit.color : '';
         const opacity = done ? '1' : '0.06';
-        const style = `background:${done ? habit.color : 'rgba(255,255,255,0.04)'}; opacity:${done ? 1 : (isFuture ? 0.25 : 1)};`;
+        const style = `background:${done ? escapeHtmlText(habit.color) : 'rgba(255,255,255,0.04)'}; opacity:${done ? 1 : (isFuture ? 0.25 : 1)};`;
         const icon = done ? habit.emoji : '';
         const d = new Date(day + 'T12:00:00');
         const label = DAY_LABELS[d.getDay()];
@@ -2855,9 +2864,9 @@
       row.innerHTML = `
         <div class="habit-row-top">
           <div class="habit-row-left">
-            <div class="habit-icon" style="background:${habit.color}20;">${habit.emoji}</div>
+            <div class="habit-icon" style="background:${escapeHtmlText(habit.color)}20;">${escapeHtmlText(habit.emoji)}</div>
             <div>
-              <div class="habit-name">${habit.name}</div>
+              <div class="habit-name">${escapeHtmlText(habit.name)}</div>
               <div class="habit-streak">${streakLabel}</div>
             </div>
           </div>

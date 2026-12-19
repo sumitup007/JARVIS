@@ -8,9 +8,10 @@ import time
 from PyQt6.QtCore import QObject, QTimer, pyqtSignal
 from PyQt6.QtWidgets import QApplication
 
-from . import coder, config, downloads, image_setup, screen_agent, self_edit
+from . import coder, config, downloads, image_setup, screen_agent, self_edit, speech
 from .brain import Brain, local_backend_id
-from .conversation_worker import AnnounceWorker, ConversationWorker, ModelLoadWorker, TextCommandWorker
+from .conversation_worker import (WAKE_WORD_GREETINGS, AnnounceWorker, ConversationWorker,
+                                  ModelLoadWorker, TextCommandWorker)
 from .dashboard import SystemDashboard
 from .desktop_services import MainThreadServices
 from .hotkeys import GlobalHotkeyFilter
@@ -120,6 +121,7 @@ class JarvisApp:
         self.reminder_store.announce.connect(self._on_reminder_announce)
         self.dashboard.visibility_changed.connect(self._on_dashboard_visibility_changed)
         self.app.aboutToQuit.connect(self.brain.close)
+        self.app.aboutToQuit.connect(self.dashboard.shutdown)
 
         # Background downloads (models, image runtime): JARVIS stays usable
         # while they run; completions are delivered onto the main thread.
@@ -566,6 +568,8 @@ class JarvisApp:
     def run(self) -> int:
         self._update_overlay_visibility()  # hidden at startup: idle + dashboard about to open
         self.dashboard.request_open()
+        # Pre-synthesize the most frequent lines so they play instantly.
+        speech.prewarm([*WAKE_WORD_GREETINGS, config.READY_PHRASE, "Image generation is ready."])
         self.voice_activation.start()
         self._show_startup_notices()
         QTimer.singleShot(BOOT_CONFIRM_MS, self_edit.confirm_boot)  # a new code change survived startup

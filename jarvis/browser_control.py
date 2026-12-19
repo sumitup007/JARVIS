@@ -8,6 +8,7 @@ safely request browser actions without touching Playwright objects directly.
 
 import queue
 import threading
+from urllib.parse import quote_plus
 
 
 class BrowserError(Exception):
@@ -80,7 +81,7 @@ class BrowserController:
         return self._call(BrowserController._search_web_impl, query)
 
     def _search_web_impl(self, query: str) -> str:
-        url = "https://www.google.com/search?q=" + query.replace(" ", "+")
+        url = "https://www.google.com/search?q=" + quote_plus(query)  # "&", "#", "+" stay in the query
         self._page.goto(url, wait_until="domcontentloaded", timeout=15000)
         return f"Searched for '{query}'. Page title: {self._page.title()}"
 

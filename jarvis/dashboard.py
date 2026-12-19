@@ -6,7 +6,9 @@ import datetime
 import json
 import os
 import subprocess
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import psutil
@@ -24,6 +26,7 @@ FAST_REFRESH_MS = 1000  # clock, CPU/mem/disk(C:)/net
 SLOW_REFRESH_MS = 4000  # top processes, projects, subsystems
 OPENAI_USAGE_REFRESH_MS = 30000  # external network call — don't hammer it
 WEATHER_REFRESH_MS = 15 * 60 * 1000  # weather doesn't change fast; avoid hammering the API
+OLLAMA_TAGS_REFRESH_SEC = 30  # installed-model list for the brain pills
 
 
 def _gb(num_bytes: float) -> float:
@@ -107,6 +110,7 @@ def _memory_breakdown() -> dict:
     return {"ram": ram, "vram": vram}
 
 
+
 def _safe_rss(proc) -> int:
     try:
         return proc.memory_info().rss
@@ -188,6 +192,16 @@ class SystemDashboard(QWidget):
         self._openai_usage_cache = {"available": False, "note": "not checked yet"}
         self._weather_cache = {"available": False, "note": "not checked yet"}
         self._mem_breakdown: dict | None = None
+        self._gpu_cache: dict | None = None
+        self._projects_cache: list[dict] | None = None
+
+        # Everything that can block (network calls, nvidia-smi, git) runs on
+        # this pool and only updates the caches above; the 1 s UI tick just
+        # reads them. Blocking the Qt main thread would also stall hotkeys,
+        # the reminder sweep, and screenshot/clipboard requests.
+        self._pool = ThreadPoolExecutor(max_workers=3, thread_name_prefix="dashboard")
+        self._in_flight: set[str] = set()
+        self._in_flight_lock = threading.Lock()
 
         # Notifications center (bell in the HUD top bar). Session-scoped list;
         # the "What's new" entry carries the full release notes as its body.
@@ -235,11 +249,47 @@ class SystemDashboard(QWidget):
 
     def showEvent(self, event) -> None:  # noqa: N802, ANN001
         super().showEvent(event)
+        # Polling is paused while hidden; resume and refresh right away.
+        if not self._fast_timer.isActive():
+            self._fast_timer.start(FAST_REFRESH_MS)
+            self._push_update()
         self.visibility_changed.emit(True)
 
     def hideEvent(self, event) -> None:  # noqa: N802, ANN001
         super().hideEvent(event)
+        self._fast_timer.stop()  # nothing to draw; don't run nvidia-smi/git every second
         self.visibility_changed.emit(False)
+
+    def shutdown(self) -> None:
+        """Stop polling and drop queued background refreshes (app quit)."""
+        self._fast_timer.stop()
+        self._pool.shutdown(wait=False, cancel_futures=True)
+
+    # -- Background refresh -------------------------------------------------
+
+    def _refresh_async(self, key: str, fn, on_result) -> None:
+        """Run `fn` on the pool unless a `key` refresh is already running;
+        `on_result(value)` stores the result (a plain attribute assignment,
+        safe from the worker thread). Exceptions keep the previous value."""
+        with self._in_flight_lock:
+            if key in self._in_flight:
+                return
+            self._in_flight.add(key)
+
+        def done(future) -> None:
+            try:
+                on_result(future.result())
+            except Exception:  # noqa: BLE001 — keep the last good value
+                pass
+            finally:
+                with self._in_flight_lock:
+                    self._in_flight.discard(key)
+
+        try:
+            self._pool.submit(fn).add_done_callback(done)
+        except RuntimeError:  # pool already shut down (app quitting)
+            with self._in_flight_lock:
+                self._in_flight.discard(key)
 
     # -- JARVIS status, pushed in from main.py (main thread only) -----------
 
@@ -306,10 +356,12 @@ class SystemDashboard(QWidget):
     # -- Data gathering ---------------------------------------------------
 
     def _refresh_openai_usage(self) -> None:
-        self._openai_usage_cache = ai_usage.fetch_openai_usage()
+        self._refresh_async("openai_usage", ai_usage.fetch_openai_usage,
+                            lambda v: setattr(self, "_openai_usage_cache", v))
 
     def _refresh_weather(self) -> None:
-        self._weather_cache = weather.fetch_weather()
+        self._refresh_async("weather", weather.fetch_weather,
+                            lambda v: setattr(self, "_weather_cache", v))
 
     def _push_update(self) -> None:
         self._slow_tick_counter += 1
@@ -328,10 +380,12 @@ class SystemDashboard(QWidget):
         down_kbps = (net.bytes_recv - self._prev_net.bytes_recv) / elapsed / 1024
         self._prev_net, self._prev_net_time = net, now_t
 
-        gpu = _gpu_stats()
+        self._refresh_async("gpu", _gpu_stats, lambda v: setattr(self, "_gpu_cache", v))
+        gpu = self._gpu_cache
         swap = psutil.swap_memory()
         if do_slow or self._mem_breakdown is None:
-            self._mem_breakdown = _memory_breakdown()
+            self._refresh_async("mem_breakdown", _memory_breakdown,
+                                lambda v: setattr(self, "_mem_breakdown", v))
         data = {
             "date": now.strftime("%A, %B %d %Y").upper(),
             "time": now.strftime("%I:%M %p"),
@@ -366,7 +420,9 @@ class SystemDashboard(QWidget):
 
         if do_slow:
             data["processes"] = self._top_processes()
-            data["projects"] = self._recent_projects()
+            self._refresh_async("projects", self._recent_projects,
+                                lambda v: setattr(self, "_projects_cache", v))
+            data["projects"] = self._projects_cache
             data["subsystems"] = self._subsystems()
         else:
             data["processes"] = None
@@ -388,10 +444,16 @@ class SystemDashboard(QWidget):
     def _installed_local_models(self) -> set[str] | None:
         """Names of models Ollama has pulled, or None if Ollama is unreachable.
 
-        Cached (this runs on the 1s refresh tick); a finished download
-        invalidates the cache so its button enables right away.
+        Never blocks the 1 s UI tick: returns the cache shared with
+        downloads.py and refreshes it on the background pool when it's older
+        than OLLAMA_TAGS_REFRESH_SEC — or was just invalidated by a finished
+        download, so that model's button enables right away.
         """
-        return downloads.installed_models()
+        names, age = downloads.peek_installed_models()
+        if age >= OLLAMA_TAGS_REFRESH_SEC:
+            self._refresh_async("ollama_tags", lambda: downloads.installed_models(max_age=0),
+                                lambda _names: None)  # installed_models() updates the shared cache
+        return names
 
     def _usage_rows(self) -> list[dict]:
         cloud = [

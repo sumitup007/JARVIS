@@ -6,3 +6,5 @@
 diffusers
 transformers
 accelerate
+# imported by jarvis/image_setup.py (fix_hf_tls) for the Hugging Face download client
+httpx2

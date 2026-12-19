@@ -17,8 +17,13 @@ and a matching git tag).
 1. **Three ways to activate**: say **"hey jarvis"**, **clap twice**, or press
    **Ctrl+Alt+J** from anywhere in Windows (plus clicking the orb).
 2. **Fully offline speech-to-text** (Vosk) with your words transcribed live
-   into the dashboard command line as you speak; natural neural voice replies
-   (edge-tts) with an offline fallback voice.
+   into the dashboard command line as you speak; natural, conversational
+   neural voice replies (edge-tts, Microsoft's Ava "Conversation" voice by
+   default — change it with `JARVIS_EDGE_TTS_VOICE`) with an offline
+   fallback voice. Speech is cleaned up so it sounds spoken, not read: file
+   paths become "the JARVIS folder in your Pictures", links become
+   "youtube.com", markdown is dropped, and frequent lines (wake greetings,
+   "I am ready for you, SUMITUP") are cached so they play instantly.
 3. **Auto follow-up**: if JARVIS asks you a question, it keeps listening — no
    wake word needed for your answer.
 4. **Sleep mode**: "go to sleep" and it ignores claps/clicks until you say
@@ -55,7 +60,8 @@ and a matching git tag).
 13. **Text-to-image**: "draw a fox in the snow" / "generate an image of a
     castle at sunset" — saved to Pictures\JARVIS and opened. Runs **locally
     and free by default** on the NVIDIA GPU (Stable Diffusion SDXL-Turbo,
-    ~1 s per image once loaded; its ~10 GB runtime downloads in the
+    ~8 s per image once loaded, using ~5 GB of GPU memory so it fits beside
+    a local LLM; its ~10 GB runtime downloads in the
     background on first launch); Gemini/OpenAI image models are opt-in via
     `JARVIS_IMAGE_BACKEND` in `.env`. Works with every brain, local ones
     included.

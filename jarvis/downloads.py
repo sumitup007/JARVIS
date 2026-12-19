@@ -151,7 +151,12 @@ class DownloadManager:
     @staticmethod
     def _info(t: _Task) -> dict:
         pct = round(100 * t.done / t.total, 1) if t.total else None
-        eta = (t.total - t.done) / t.rate if (t.total and t.rate > 0) else None
+        # The smoothed rate decays toward zero while a transfer stalls (or
+        # Ollama verifies at 100%): only estimate time left from a real rate,
+        # and never show absurd multi-day figures.
+        eta = (t.total - t.done) / t.rate if (t.total and t.rate >= 50_000) else None
+        if eta is not None and eta > 2 * 86400:
+            eta = None
         return {
             "id": t.id, "label": t.label, "kind": t.kind, "stage": t.stage,
             "status": t.status, "error": t.error, "done": t.done, "total": t.total,
@@ -197,9 +202,18 @@ def installed_models(max_age: float = 30.0) -> set[str] | None:
     return names
 
 
+def peek_installed_models() -> tuple[set[str] | None, float]:
+    """(names, age in seconds) from the cache — never touches the network,
+    so the dashboard's UI tick can call it. Age is infinite if never fetched
+    or invalidated."""
+    stamp, names = _installed
+    return names, (time.time() - stamp) if stamp else float("inf")
+
+
 def invalidate_installed() -> None:
+    """Force a refresh on next use, keeping the last list visible meanwhile."""
     global _installed
-    _installed = (0.0, None)
+    _installed = (0.0, _installed[1])
 
 
 def canonical_model(name: str) -> str:

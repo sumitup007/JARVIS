@@ -33,7 +33,7 @@ from . import config, image_setup
 IMAGE_DIR = Path.home() / "Pictures" / "JARVIS"
 TIMEOUT_SEC = 120.0
 
-# Narrow phrasing used by the local-model fast path (Ollama has no tool use):
+# Narrow phrasing used by the fast path for local models without tool use:
 # "draw a cat", "generate an image of a castle", "make me a picture of ...".
 _IMAGE_REQUEST_RE = re.compile(
     r"^\s*(?:(?:hey\s+)?jarvis[,\s]+)?(?:please\s+|can you\s+|could you\s+)?"
@@ -100,7 +100,7 @@ def generate_image(prompt: str) -> str:
         return "The image service didn't return a picture. It may have declined that prompt."
 
     IMAGE_DIR.mkdir(parents=True, exist_ok=True)
-    stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+    stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S-%f")[:-3]  # ms: no same-second overwrites
     path = IMAGE_DIR / f"image-{stamp}.png"
     path.write_bytes(png)
     try:
