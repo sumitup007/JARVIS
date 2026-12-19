@@ -680,6 +680,13 @@
     opacity: 0.5;
     cursor: default;
   }
+  /* A model being downloaded: the pill is its own progress bar */
+  .pill-btn.downloading:disabled {
+    opacity: 1;
+    cursor: progress;
+    color: var(--cyan-light);
+    border-color: rgba(14, 165, 233, 0.45);
+  }
 
   .console-input-row {
     display: flex;
@@ -1432,6 +1439,47 @@
     align-items: center;
   }
   .model-meta-note { font-style: italic; opacity: 0.7; font-family: var(--font-sans); font-size: 10px; }
+
+  /* ---------- Background downloads (models, image runtime) ---------- */
+  .downloads-card { padding: 16px 20px; }
+  .downloads-card .card-title { margin-bottom: 12px; }
+  .dl-list { display: flex; flex-direction: column; gap: 14px; }
+  .dl-row { display: flex; flex-direction: column; gap: 5px; }
+  .dl-head {
+    display: flex; justify-content: space-between; align-items: baseline; gap: 12px;
+    font-size: 12px;
+  }
+  .dl-label { font-weight: 700; color: var(--text); }
+  .dl-figure { font-family: var(--font-mono); font-size: 11px; color: var(--text-dim); white-space: nowrap; }
+  .dl-track {
+    position: relative; height: 8px; overflow: hidden;
+    background: rgba(148, 163, 184, 0.12); border-radius: 4px;
+  }
+  .dl-fill {
+    height: 100%; width: 0%; border-radius: 4px;
+    background: linear-gradient(90deg, var(--cyan), var(--cyan-light));
+    box-shadow: 0 0 8px var(--cyan-glow);
+    transition: width 0.8s ease;
+  }
+  .dl-fill.indeterminate {
+    position: absolute; width: 30% !important;
+    animation: dl-sweep 1.4s ease-in-out infinite;
+  }
+  @keyframes dl-sweep { from { left: -30%; } to { left: 100%; } }
+  .dl-row.done .dl-fill { background: var(--green); box-shadow: 0 0 8px var(--green-glow); }
+  .dl-row.failed .dl-fill { background: var(--red); box-shadow: none; }
+  .dl-foot {
+    display: flex; justify-content: space-between; align-items: center; gap: 12px;
+    font-size: 10px; color: var(--text-dim);
+  }
+  .dl-row.failed .dl-stage { color: var(--red); }
+  .dl-actions { display: flex; gap: 6px; }
+  .dl-actions button {
+    border: 1px solid var(--card-border); background: rgba(30, 41, 59, 0.7);
+    color: var(--text); border-radius: 6px; padding: 3px 10px;
+    font-size: 10px; font-weight: 600; cursor: pointer;
+  }
+  .dl-actions button:hover { border-color: var(--cyan); color: var(--cyan); }
 </style>
 </head>
 <body>
@@ -1458,6 +1506,12 @@
           <div id="notif-list"></div>
         </div>
       </div>
+    </div>
+
+    <!-- Background downloads: shown only while something is downloading -->
+    <div class="card downloads-card" id="downloads-card" style="display:none">
+      <div class="card-title" id="downloads-title">Downloads</div>
+      <div class="dl-list" id="downloads-list"></div>
     </div>
 
     <!-- Release notes / notification body modal -->
@@ -2100,6 +2154,92 @@
     </div>`).join("");
   }
 
+  // ---------- Background downloads ----------
+  function fmtBytes(b) {
+    if (!b) return "0 MB";
+    return b >= 1073741824 ? (b / 1073741824).toFixed(2) + " GB" : Math.round(b / 1048576) + " MB";
+  }
+  function fmtEta(s) {
+    if (s == null || !isFinite(s)) return "";
+    s = Math.round(s);
+    if (s < 60) return s + " s left";
+    const m = Math.round(s / 60);
+    return m < 60 ? m + " min left" : Math.floor(m / 60) + " h " + (m % 60) + " min left";
+  }
+
+  // Rows are keyed by task id and updated in place (not rebuilt), so the
+  // Retry / Dismiss buttons survive the 1 s refresh and clicks always land.
+  const dlRows = new Map();
+  function renderDownloads(tasks) {
+    tasks = tasks || [];
+    const card = document.getElementById("downloads-card");
+    const list = document.getElementById("downloads-list");
+    card.style.display = tasks.length ? "" : "none";
+    const running = tasks.filter(t => t.status === "running").length;
+    document.getElementById("downloads-title").textContent =
+      running ? `Downloads · ${running} in progress` : "Downloads";
+
+    const seen = new Set();
+    for (const t of tasks) {
+      seen.add(t.id);
+      let row = dlRows.get(t.id);
+      if (!row) {
+        row = document.createElement("div");
+        row.className = "dl-row";
+        row.innerHTML =
+          '<div class="dl-head"><span class="dl-label"></span><span class="dl-figure"></span></div>' +
+          '<div class="dl-track"><div class="dl-fill"></div></div>' +
+          '<div class="dl-foot"><span class="dl-stage"></span><span class="dl-actions"></span></div>';
+        row.dataset.id = t.id;
+        list.appendChild(row);
+        dlRows.set(t.id, row);
+      }
+      row.classList.toggle("done", t.status === "done");
+      row.classList.toggle("failed", t.status === "failed");
+      row.querySelector(".dl-label").textContent = t.label;
+
+      const fill = row.querySelector(".dl-fill");
+      const indeterminate = t.status === "running" && t.pct == null;
+      fill.classList.toggle("indeterminate", indeterminate);
+      if (!indeterminate) fill.style.width = (t.status === "running" ? t.pct : 100) + "%";
+
+      let figure = "";
+      if (t.status === "running") {
+        if (t.total) figure = `${fmtBytes(t.done)} / ${fmtBytes(t.total)} · ${Math.floor(t.pct)}%`;
+        else if (t.done) figure = fmtBytes(t.done);
+        if (t.rate > 1024) figure += ` · ${(t.rate / 1048576).toFixed(1)} MB/s`;
+        const eta = fmtEta(t.eta);
+        if (eta) figure += ` · ${eta}`;
+      } else if (t.status === "done") {
+        figure = "Complete";
+      }
+      row.querySelector(".dl-figure").textContent = figure;
+      row.querySelector(".dl-stage").textContent = t.status === "failed" ? t.error : t.stage;
+
+      const actions = row.querySelector(".dl-actions");
+      const mode = t.status === "failed" ? "failed" : "";
+      if (actions.dataset.mode !== mode) {
+        actions.dataset.mode = mode;
+        actions.innerHTML = mode
+          ? '<button data-act="retry">Retry</button><button data-act="dismiss">Dismiss</button>' : "";
+      }
+    }
+    for (const [id, row] of dlRows) {
+      if (!seen.has(id)) { row.remove(); dlRows.delete(id); }
+    }
+
+    if (!list.dataset.bound) {
+      list.dataset.bound = "1";
+      list.addEventListener("click", (e) => {
+        const btn = e.target.closest("button[data-act]");
+        const row = btn && btn.closest(".dl-row");
+        if (!row || !window.jarvisBridge) return;
+        if (btn.dataset.act === "retry") window.jarvisBridge.retry_download(row.dataset.id);
+        else window.jarvisBridge.dismiss_download(row.dataset.id);
+      });
+    }
+  }
+
   // ---------- Memory breakdown rendering ----------
   const cpuHist = [], memHist = [], vramHist = [];
   const MEM_COLORS = { jarvis: "#0ea5e9", ollama: "#a78bfa", image: "#f472b6", other: "#64748b" };
@@ -2181,6 +2321,8 @@
 
     document.getElementById("cpu-val").textContent = Math.round(cpu) + "%";
     setBar("cpu-bar", cpu);
+
+    renderDownloads(data.downloads);
 
     // System RAM + GPU VRAM breakdowns (stacked bars, legends, history)
     const bd = data.mem_breakdown || { ram: [], vram: [] };
@@ -2450,10 +2592,21 @@
     const html = usageRows.map(r => {
       const activeCls = r.active ? "active" : "";
       const disabled = r.clickable ? "" : "disabled";
-      const title = r.clickable ? `Switch to ${r.name}` : "Not configured";
+      let title = r.clickable ? `Switch to ${r.name}` : "Not configured";
       const badge = r.available ? ` (${r.name === 'OPENAI' ? 'Active' : 'Configured'})` : "";
-      return `<button class="pill-btn ${activeCls}" data-backend="${r.backend}" ${disabled} title="${title}">
-        <span class="active-indicator"></span>${r.name}${badge}</button>`;
+      let label = r.name, style = "", extraCls = "";
+      if (r.download_pct != null) {
+        extraCls = "downloading";
+        // Downloading: the pill itself fills up as a progress bar.
+        label += ` · ${r.download_pct}%`;
+        style = ` style="background: linear-gradient(90deg, rgba(14,165,233,0.32) ${r.download_pct}%, rgba(30,41,59,0.7) ${r.download_pct}%)"`;
+        title = `Downloading ${r.name}…`;
+      } else if (r.downloadable) {
+        label = `⬇ ${label}`;
+        title = `Download ${r.name}, then switch to it`;
+      }
+      return `<button class="pill-btn ${activeCls} ${extraCls}" data-backend="${r.backend}" ${disabled} title="${title}"${style}>
+        <span class="active-indicator"></span>${label}${badge}</button>`;
     }).join("");
 
     // Rebuilding every 1s tick destroys the button mid-click and swallows the

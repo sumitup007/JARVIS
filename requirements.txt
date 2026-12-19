@@ -11,6 +11,3 @@ psutil
 httpx
 python-dotenv
 pip-system-certs
-diffusers
-transformers
-accelerate

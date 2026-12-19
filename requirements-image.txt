@@ -1,0 +1,8 @@
+# Local text-to-image (Stable Diffusion via diffusers). Not installed by the
+# launcher: JARVIS installs these in the background on first launch, after the
+# CUDA build of PyTorch (see jarvis/image_setup.py), with progress on the
+# dashboard. accelerate requires torch, so installing these first would pull
+# PyPI's CPU-only torch wheel instead.
+diffusers
+transformers
+accelerate
