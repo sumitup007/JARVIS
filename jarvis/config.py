@@ -95,11 +95,21 @@ CLAPS_REQUIRED = int(os.getenv("JARVIS_CLAPS_REQUIRED", "2"))
 
 WAKE_WORD = os.getenv("JARVIS_WAKE_WORD", "hey jarvis").strip().lower()  # empty disables
 
-TTS_VOICE_HINT = os.getenv("JARVIS_TTS_VOICE", "").strip().lower()  # e.g. "david", "zira"
+# Offline fallback voice (Windows SAPI5), used only when edge-tts is unreachable.
+# Zira matches the default (female) neural voice; "david" for a male one.
+TTS_VOICE_HINT = os.getenv("JARVIS_TTS_VOICE", "zira").strip().lower()
 TTS_RATE = int(os.getenv("JARVIS_TTS_RATE", "180"))
 
-# Primary TTS: free edge-tts neural voice (natural-sounding English by default)
-EDGE_TTS_VOICE = os.getenv("JARVIS_EDGE_TTS_VOICE", "en-US-GuyNeural")
+# Primary TTS: free edge-tts neural voice. Microsoft's "Conversation" voices
+# (en-US-AvaMultilingualNeural, -EmmaMultilingualNeural, -AndrewMultilingual-
+# Neural, -BrianMultilingualNeural) sound far more natural than the older
+# news-reader ones such as en-US-GuyNeural.
+EDGE_TTS_VOICE = os.getenv("JARVIS_EDGE_TTS_VOICE", "en-US-AvaMultilingualNeural")
+EDGE_TTS_RATE = os.getenv("JARVIS_EDGE_TTS_RATE", "+0%")     # speed, e.g. "+8%" or "-5%"
+EDGE_TTS_PITCH = os.getenv("JARVIS_EDGE_TTS_PITCH", "+0Hz")  # e.g. "-3Hz" for slightly deeper
+# Short phrases (wake greetings, the ready line, quick replies) are kept as
+# audio so they play instantly instead of waiting on the speech service.
+TTS_CACHE_DIR = Path(__file__).resolve().parent.parent / "jarvis_data" / "tts_cache"
 
 # Offline speech-to-text (Vosk)
 VOSK_MODEL_PATH = Path(

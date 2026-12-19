@@ -151,7 +151,12 @@ class DownloadManager:
     @staticmethod
     def _info(t: _Task) -> dict:
         pct = round(100 * t.done / t.total, 1) if t.total else None
-        eta = (t.total - t.done) / t.rate if (t.total and t.rate > 0) else None
+        # The smoothed rate decays toward zero while a transfer stalls (or
+        # Ollama verifies at 100%): only estimate time left from a real rate,
+        # and never show absurd multi-day figures.
+        eta = (t.total - t.done) / t.rate if (t.total and t.rate >= 50_000) else None
+        if eta is not None and eta > 2 * 86400:
+            eta = None
         return {
             "id": t.id, "label": t.label, "kind": t.kind, "stage": t.stage,
             "status": t.status, "error": t.error, "done": t.done, "total": t.total,
