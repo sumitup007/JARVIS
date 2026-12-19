@@ -6,10 +6,13 @@ back to the local SAPI5 voice if there's no internet or edge-tts fails.
 
 import asyncio
 import ctypes
+import hashlib
 import json
 import os
 import queue
+import re
 import tempfile
+import threading
 import time
 
 import numpy as np
@@ -68,28 +71,151 @@ def _play_mp3(path: str) -> None:
         winmm.mciSendStringW(f"close {alias}", None, 0, None)
 
 
-async def _speak_edge_async(text: str) -> None:
+async def _synthesize(text: str, path: str) -> None:
     import edge_tts
 
-    fd, path = tempfile.mkstemp(suffix=".mp3")
+    communicate = edge_tts.Communicate(
+        text, voice=config.EDGE_TTS_VOICE,
+        rate=config.EDGE_TTS_RATE, pitch=config.EDGE_TTS_PITCH,
+    )
+    await communicate.save(path)
+    if os.path.getsize(path) == 0:
+        raise RuntimeError("edge-tts returned no audio")
+
+
+# -- Phrase cache: instant playback for short, frequent lines -----------------
+# The first request to the speech service occasionally stalls for several
+# seconds; caching short phrases (and pre-synthesizing the wake greetings and
+# ready line at startup) means the most frequent lines never wait on it.
+
+_CACHEABLE_CHARS = 80
+_CACHE_MAX_FILES = 300
+
+
+def _cache_path(text: str):
+    key = f"{config.EDGE_TTS_VOICE}|{config.EDGE_TTS_RATE}|{config.EDGE_TTS_PITCH}|{text}"
+    return config.TTS_CACHE_DIR / f"{hashlib.sha1(key.encode('utf-8')).hexdigest()}.mp3"
+
+
+def _store_in_cache(tmp_path: str, cache_path) -> None:
+    try:
+        cache_path.parent.mkdir(parents=True, exist_ok=True)
+        os.replace(tmp_path, cache_path)
+        files = sorted(cache_path.parent.glob("*.mp3"), key=lambda p: p.stat().st_mtime)
+        for old in files[:-_CACHE_MAX_FILES]:
+            old.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def _speak_edge(text: str) -> None:
+    cached = _cache_path(text) if len(text) <= _CACHEABLE_CHARS else None
+    if cached is not None and cached.exists():
+        _play_mp3(str(cached))
+        return
+    fd, tmp = tempfile.mkstemp(suffix=".mp3")
     os.close(fd)
     try:
-        communicate = edge_tts.Communicate(text, voice=config.EDGE_TTS_VOICE)
-        await communicate.save(path)
-        _play_mp3(path)
+        asyncio.run(_synthesize(text, tmp))
+        _play_mp3(tmp)
+        if cached is not None:
+            _store_in_cache(tmp, cached)
     finally:
         try:
-            os.remove(path)
+            os.remove(tmp)  # already gone if it was moved into the cache
         except OSError:
             pass
 
 
+def prewarm(phrases) -> None:
+    """Synthesize fixed phrases (wake greetings, the ready line) into the cache
+    in the background, so they play instantly the first time they're needed."""
+    def run() -> None:
+        for phrase in phrases:
+            text = speakable(phrase)
+            path = _cache_path(text)
+            if not text or len(text) > _CACHEABLE_CHARS or path.exists():
+                continue
+            fd, tmp = tempfile.mkstemp(suffix=".mp3")
+            os.close(fd)
+            try:
+                asyncio.run(_synthesize(text, tmp))
+                _store_in_cache(tmp, path)
+            except Exception:  # noqa: BLE001 — offline: they'll synthesize on use
+                return
+            finally:
+                try:
+                    os.remove(tmp)
+                except OSError:
+                    pass
+
+    threading.Thread(target=run, daemon=True, name="tts-prewarm").start()
+
+
+# -- Saying replies the way a person would ------------------------------------
+
+_MD_LINK = re.compile(r"\[([^\]]+)\]\([^)]*\)")
+_URL = re.compile(r"\bhttps?://\S+")
+# Windows paths: folder names may contain spaces, the final segment may not.
+_WIN_PATH = re.compile(r"\b[A-Za-z]:\\(?:[^\\\s\"'<>|]+(?: [^\\\s\"'<>|]+)*\\)*[^\\\s\"'<>|]*")
+_MD_MARKUP = re.compile(r"\*\*|__|`+|^\s*#{1,6}\s*|^\s*(?:[-*•]|\d+[.)])\s+", re.MULTILINE)
+_SYMBOLS = re.compile("[←-⇿⌀-⏿─-➿⬀-⯿️\U0001f000-\U0001faff]")
+_ABBREVIATIONS = (("e.g.", "for example"), ("i.e.", "that is"), ("etc.", "and so on."), ("vs.", "versus"))
+_USER_FOLDERS = {"pictures", "documents", "downloads", "desktop", "music", "videos"}
+_TRAILING = ".,;:!?)"
+
+
+def _url_phrase(match: re.Match) -> str:
+    raw = match.group(0)
+    url = raw.rstrip(_TRAILING)
+    domain = url.split("://", 1)[1].split("/", 1)[0].removeprefix("www.")
+    return domain + raw[len(url):]  # "youtube.com", keeping any sentence punctuation
+
+
+def _path_phrase(match: re.Match) -> str:
+    raw = match.group(0)
+    path = raw.rstrip(_TRAILING)
+    parts = [p for p in re.split(r"[\\/]", path) if p and not p.endswith(":")]
+    if parts and "." in parts[-1]:
+        parts = parts[:-1]  # a file: talk about where it is
+    if not parts:
+        return "that folder" + raw[len(path):]
+    folder, parent = parts[-1], (parts[-2] if len(parts) > 1 else "")
+    if folder.lower() in _USER_FOLDERS:
+        phrase = f"your {folder} folder"
+    elif parent.lower() in _USER_FOLDERS:
+        phrase = f"the {folder} folder in your {parent}"
+    else:
+        phrase = f"the {folder} folder"
+    return phrase + raw[len(path):]
+
+
+def speakable(text: str) -> str:
+    """The reply as JARVIS should say it. The dashboard still shows the full
+    text; speech drops markdown, emoji and symbols, and turns file paths and
+    URLs into what a person would say ("the JARVIS folder in your Pictures",
+    "youtube.com") instead of reading them out character by character."""
+    text = _MD_LINK.sub(r"\1", text)
+    text = _URL.sub(_url_phrase, text)
+    text = _WIN_PATH.sub(_path_phrase, text)
+    text = _MD_MARKUP.sub("", text).replace("*", "")
+    text = _SYMBOLS.sub("", text)
+    for short, spoken in _ABBREVIATIONS:
+        text = re.sub(re.escape(short), spoken, text, flags=re.IGNORECASE)
+    # Line breaks become sentence breaks rather than run-on speech.
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    text = " ".join(ln if ln[-1] in ".!?:;," else ln + "." for ln in lines)
+    return re.sub(r"\s{2,}", " ", text).strip()
+
+
 def speak(text: str) -> None:
-    """Blocking text-to-speech: French-accented edge-tts voice, SAPI5 as offline fallback."""
+    """Blocking text-to-speech: a natural neural voice (edge-tts,
+    JARVIS_EDGE_TTS_VOICE), with the offline Windows SAPI5 voice as fallback."""
+    text = speakable(text or "")
     if not text:
         return
     try:
-        asyncio.run(_speak_edge_async(text))
+        _speak_edge(text)
     except Exception as exc:  # noqa: BLE001
         print(f"[Speech] edge-tts failed ({type(exc).__name__}: {str(exc)[:120]}); using offline voice")
         _speak_sapi_fallback(text)

@@ -1,4 +1,4 @@
-"""Real weather via free, keyless APIs: ip-api.com for rough location (from
+"""Real weather via free, keyless APIs: ipapi.co (HTTPS) for rough location (from
 your public IP) and Open-Meteo for the current conditions there.
 """
 
@@ -39,17 +39,32 @@ WMO_CONDITIONS = {
 
 _location_cache: dict | None = None
 
+# HTTPS only: the city name is shown on the dashboard, so the response must
+# not be something a network attacker can rewrite (ip-api.com's free tier is
+# plain HTTP, which is why it was replaced).
+_GEOLOCATION_URL = "https://ipapi.co/json/"
+
 
 def _get_location() -> dict:
-    """IP-based location, cached for the process lifetime (it won't change)."""
+    """IP-based location, cached for the process lifetime (it won't change).
+
+    Returns {"lat", "lon", "city", "regionName"} whatever the provider calls them.
+    """
     global _location_cache
     if _location_cache is None:
-        response = httpx.get("http://ip-api.com/json/", timeout=10.0)
+        response = httpx.get(
+            _GEOLOCATION_URL, timeout=10.0, headers={"User-Agent": "JARVIS-assistant"}
+        )
         response.raise_for_status()
         data = response.json()
-        if data.get("status") != "success":
-            raise RuntimeError(data.get("message", "IP geolocation failed"))
-        _location_cache = data
+        if data.get("error") or data.get("latitude") is None or data.get("longitude") is None:
+            raise RuntimeError(data.get("reason", "IP geolocation failed"))
+        _location_cache = {
+            "lat": float(data["latitude"]),
+            "lon": float(data["longitude"]),
+            "city": str(data.get("city") or "Unknown"),
+            "regionName": str(data.get("region") or ""),
+        }
     return _location_cache
 
 

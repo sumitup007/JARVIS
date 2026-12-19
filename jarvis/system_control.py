@@ -101,6 +101,10 @@ def open_app(name: str) -> str:
     raw = (name or "").strip()
     if not raw:
         return "I need an app name to open."
+    # App names only: a path, drive letter or URI could launch any file on
+    # disk (e.g. something a web page got downloaded), so refuse those.
+    if raw.lower() not in _APP_ALIASES and any(ch in raw for ch in "\\/:"):
+        return "I can only open apps by name, not by file path or link."
     candidates = _APP_ALIASES.get(raw.lower(), [raw])
     try:
         for candidate in candidates:
@@ -135,26 +139,54 @@ _DENYLIST = {
     "fontdrvhost", "sihost", "taskhostw", "ctfmon", "runtimebroker",
     "searchhost", "searchindexer", "startmenuexperiencehost",
     "shellexperiencehost", "textinputhost", "ntoskrnl", "idle",
+    # JARVIS's own dashboard renderer (QtWebEngine) and WebView2 hosts used
+    # by Windows UI — closing these breaks JARVIS or the shell.
+    "qtwebengineprocess", "msedgewebview2",
 }
 
 
 def close_app(name: str, force: bool = False) -> str:
+    """Close every process of one app. Exact process names win; a partial
+    match is used only when it points at a single app, otherwise the caller
+    is asked which one (so "close code" can't take out unrelated apps).
+
+    Note: on Windows psutil's terminate() ends the process immediately, so
+    unsaved work in that app is lost either way; `force` additionally kills
+    anything still alive after 3 seconds."""
     needle = (name or "").strip().lower()
+    if needle.endswith(".exe"):
+        needle = needle[:-4]
     if not needle:
         return "I need an app name to close."
 
-    own_pid = os.getpid()
-    matched: list[psutil.Process] = []
+    protected_pids = {os.getpid()}
+    try:
+        protected_pids.update(p.pid for p in psutil.Process().children(recursive=True))
+    except psutil.Error:
+        pass
+
+    exact: list[psutil.Process] = []
+    partial: list[psutil.Process] = []
     denied: set[str] = set()
     for proc in psutil.process_iter(["pid", "name"]):
         proc_name = (proc.info["name"] or "").lower()
-        if needle not in proc_name:
-            continue
         stem = proc_name[:-4] if proc_name.endswith(".exe") else proc_name
-        if stem in _DENYLIST or proc.info["pid"] == own_pid:
+        if needle not in stem:
+            continue
+        if stem in _DENYLIST or proc.info["pid"] in protected_pids:
             denied.add(proc_name)
+        elif stem == needle:
+            exact.append(proc)
         else:
-            matched.append(proc)
+            partial.append(proc)
+
+    matched = exact
+    if not matched and partial:
+        names = sorted({(p.info["name"] or "") for p in partial})
+        if len(names) > 1:
+            listing = ", ".join(names[:6]) + (" and more" if len(names) > 6 else "")
+            return f"Several apps match '{name}': {listing}. Which one should I close?"
+        matched = partial
 
     if not matched:
         if denied:
