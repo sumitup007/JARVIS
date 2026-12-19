@@ -101,6 +101,25 @@ class AnnounceWorker(QThread):
             self.state_changed.emit("idle")
 
 
+class ModelLoadWorker(QThread):
+    """Loads a backend's model into memory off the UI thread (see Brain.warm_up)."""
+
+    loaded = pyqtSignal(str)        # backend name
+    failed = pyqtSignal(str, str)   # backend name, error message
+
+    def __init__(self, brain, backend: str, parent=None) -> None:
+        super().__init__(parent)
+        self._brain = brain
+        self._backend = backend
+
+    def run(self) -> None:
+        try:
+            self._brain.warm_up(self._backend)
+            self.loaded.emit(self._backend)
+        except Exception as exc:  # noqa: BLE001
+            self.failed.emit(self._backend, str(exc))
+
+
 class TextCommandWorker(QThread):
     """Sends one typed command (from the dashboard's command line) to the brain.
 

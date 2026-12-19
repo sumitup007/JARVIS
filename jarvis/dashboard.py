@@ -35,25 +35,83 @@ def _gpu_stats() -> dict | None:
         res = subprocess.run(
             [
                 "nvidia-smi",
-                "--query-gpu=utilization.gpu,temperature.gpu,memory.used,memory.total",
+                "--query-gpu=utilization.gpu,temperature.gpu,memory.used,memory.total,name",
                 "--format=csv,noheader,nounits",
             ],
             capture_output=True,
             text=True,
             timeout=1,
             check=True,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
-        parts = [p.strip() for p in res.stdout.strip().split(",")]
-        if len(parts) == 4:
+        parts = [p.strip() for p in res.stdout.strip().splitlines()[0].split(",")]
+        if len(parts) >= 5:
             return {
                 "gpu_util": float(parts[0]),
                 "gpu_temp": float(parts[1]),
                 "gpu_mem_used": float(parts[2]),
                 "gpu_mem_total": float(parts[3]),
+                "gpu_name": ",".join(parts[4:]).replace("NVIDIA GeForce ", ""),
             }
     except Exception:
         pass
     return None
+
+
+def _memory_breakdown() -> dict:
+    """Who is using RAM and VRAM, in GB. Slow-tick only (process scan + an
+    Ollama HTTP call). The page derives "other apps" and "free" from these
+    plus the fast-tick totals, so the bars stay live between slow ticks."""
+    ram, vram = [], []
+
+    # RAM: JARVIS itself (incl. its QtWebEngine helper processes) and Ollama.
+    try:
+        me = psutil.Process()
+        procs = [me] + me.children(recursive=True)
+        jarvis_bytes = sum(_safe_rss(p) for p in procs)
+        ram.append({"label": "JARVIS", "gb": round(_gb(jarvis_bytes), 2), "kind": "jarvis"})
+    except Exception:  # noqa: BLE001
+        pass
+    ollama_bytes = 0
+    for proc in psutil.process_iter(["name"]):
+        if (proc.info.get("name") or "").lower().startswith("ollama"):
+            ollama_bytes += _safe_rss(proc)
+    if ollama_bytes:
+        ram.append({"label": "Ollama", "gb": round(_gb(ollama_bytes), 2), "kind": "ollama"})
+
+    # VRAM: each model Ollama has loaded (plus how much spilled to system RAM).
+    try:
+        import httpx
+        resp = httpx.get(f"{config.OLLAMA_HOST}/api/ps", timeout=0.4)
+        for m in resp.json().get("models", []):
+            size, in_vram = m.get("size", 0), m.get("size_vram", 0)
+            spill = size - in_vram
+            label = m.get("name", "model")
+            if spill > 256 * 1024**2:
+                label += f" (+{_gb(spill):.1f} GB in RAM)"
+            vram.append({"label": label, "gb": round(_gb(in_vram), 2), "kind": "model"})
+    except Exception:  # noqa: BLE001 — Ollama down/absent
+        pass
+
+    # VRAM: the local image model, only if it's already loaded (never import torch here).
+    try:
+        import sys
+        image_gen = sys.modules.get("jarvis.image_gen")
+        if image_gen is not None and getattr(image_gen, "_local_pipe", None) is not None:
+            torch = sys.modules["torch"]
+            vram.append({"label": "Image model",
+                         "gb": round(_gb(torch.cuda.memory_reserved()), 2), "kind": "image"})
+    except Exception:  # noqa: BLE001
+        pass
+
+    return {"ram": ram, "vram": vram}
+
+
+def _safe_rss(proc) -> int:
+    try:
+        return proc.memory_info().rss
+    except (psutil.NoSuchProcess, psutil.AccessDenied):
+        return 0
 
 
 class DashboardBridge(QObject):
@@ -123,6 +181,7 @@ class SystemDashboard(QWidget):
         self._weather_cache = {"available": False, "note": "not checked yet"}
         self._ollama_tags_cache: set[str] | None = None
         self._ollama_tags_time = 0.0
+        self._mem_breakdown: dict | None = None
 
         # Notifications center (bell in the HUD top bar). Session-scoped list;
         # the "What's new" entry carries the full release notes as its body.
@@ -257,11 +316,20 @@ class SystemDashboard(QWidget):
         self._prev_net, self._prev_net_time = net, now_t
 
         gpu = _gpu_stats()
+        swap = psutil.swap_memory()
+        if do_slow or self._mem_breakdown is None:
+            self._mem_breakdown = _memory_breakdown()
         data = {
             "date": now.strftime("%A, %B %d %Y").upper(),
             "time": now.strftime("%I:%M %p"),
             "cpu_pct": cpu,
             "mem_pct": vm.percent,
+            "mem_used_gb": round(_gb(vm.total - vm.available), 2),
+            "mem_total_gb": round(_gb(vm.total), 2),
+            "swap_used_gb": round(_gb(swap.used), 2),
+            "swap_total_gb": round(_gb(swap.total), 2),
+            "mem_breakdown": self._mem_breakdown,
+            "gpu_name": gpu["gpu_name"] if gpu else "",
             "disk_pct": du.percent,
             "net_up": up_kbps,
             "net_down": down_kbps,

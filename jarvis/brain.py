@@ -10,7 +10,7 @@ import json
 
 import httpx
 
-from . import briefing, config, knowledge, memory, system_control, weather
+from . import briefing, config, image_gen, knowledge, memory, system_control, weather
 from .browser_control import BrowserController, BrowserError
 
 SYSTEM_PROMPT = (
@@ -41,6 +41,8 @@ SYSTEM_PROMPT = (
     "For information, NEVER guess: use lookup_wikipedia for factual who/what questions, get_news "
     "for headlines, get_weather_forecast for future weather, and calculate/convert_units for any "
     "arithmetic or unit conversion — these are exact where your own math may not be. "
+    "When the user asks you to draw, paint, or generate/create an image or picture, call "
+    "generate_image with a vivid, detailed description of what they want. "
     "After using a tool, briefly tell the user what you did or what you found. "
     "NEVER say you did something (opened a site, opened the dashboard, clicked, searched) "
     "unless you actually called the matching tool in this turn — if an action is warranted, "
@@ -414,7 +416,26 @@ KNOWLEDGE_TOOLS = [
     },
 ]
 
-ALL_TOOLS = BROWSER_TOOLS + SYSTEM_TOOLS + SYSTEM_CONTROL_TOOLS + REMINDER_TOOLS + MEMORY_TOOLS + DESKTOP_TOOLS + BRIEFING_TOOLS + KNOWLEDGE_TOOLS  # Gemini-shaped; others are derived from this
+IMAGE_TOOLS = [
+    {
+        "name": "generate_image",
+        "description": "Generate an image from a text description (text-to-image), save it to the "
+        "user's Pictures/JARVIS folder, and open it. Use whenever the user asks you to draw, paint, "
+        "or create/generate/make an image, picture, photo, or illustration.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "prompt": {
+                    "type": "string",
+                    "description": "Detailed visual description of the image: subject, setting, style, lighting",
+                },
+            },
+            "required": ["prompt"],
+        },
+    },
+]
+
+ALL_TOOLS = BROWSER_TOOLS + SYSTEM_TOOLS + SYSTEM_CONTROL_TOOLS + REMINDER_TOOLS + MEMORY_TOOLS + DESKTOP_TOOLS + BRIEFING_TOOLS + KNOWLEDGE_TOOLS + IMAGE_TOOLS  # Gemini-shaped; others are derived from this
 
 OPENAI_TOOLS = [
     {"type": "function", "function": {"name": t["name"], "description": t["description"], "parameters": t["parameters"]}}
@@ -524,6 +545,11 @@ class Brain:
                 raise RuntimeError("GEMINI_API_KEY is not set in .env")
             return self._ask_gemini(user_text)
         if backend.startswith("ollama/"):
+            # Local models have no tool use, so explicit image requests are
+            # routed straight to the image generator.
+            image_prompt = image_gen.match_image_request(user_text)
+            if image_prompt:
+                return image_gen.generate_image(image_prompt)
             return self._ask_ollama(user_text, backend.split("/", 1)[1])
         if backend == "claude":
             if not config.ANTHROPIC_API_KEY:
@@ -556,6 +582,7 @@ class Brain:
         "calculate": knowledge.calculate,
         "convert_units": knowledge.convert_units,
         "get_weather_forecast": weather.get_weather_forecast,
+        "generate_image": image_gen.generate_image,
     }
 
     def _system_prompt(self) -> str:
@@ -674,6 +701,36 @@ class Brain:
 
     # -- Ollama (local, no tool-use) -----------------------------------
 
+    @staticmethod
+    def warm_up(backend: str) -> None:
+        """Load a backend's model into memory ahead of the first question.
+        Blocking — call off the UI thread. A no-op for cloud backends (nothing
+        to load); raises if a local model can't be loaded."""
+        if not backend.startswith("ollama/"):
+            return
+        # An empty prompt makes Ollama load the model and return immediately.
+        response = httpx.post(
+            f"{config.OLLAMA_HOST}/api/generate",
+            json={"model": backend.split("/", 1)[1], "prompt": ""},
+            timeout=config.OLLAMA_TIMEOUT_SEC,
+        )
+        response.raise_for_status()
+
+    _thinking_capable: dict[str, bool] = {}
+
+    @classmethod
+    def _ollama_can_think(cls, model: str) -> bool:
+        """Whether Ollama reports a 'thinking' capability for `model` (cached).
+        Sending think=false to a model without it is rejected, so ask first."""
+        if model not in cls._thinking_capable:
+            try:
+                resp = httpx.post(f"{config.OLLAMA_HOST}/api/show", json={"model": model}, timeout=5.0)
+                resp.raise_for_status()
+                cls._thinking_capable[model] = "thinking" in resp.json().get("capabilities", [])
+            except Exception:  # noqa: BLE001 — unknown: don't send the flag
+                return False
+        return cls._thinking_capable[model]
+
     def _ask_ollama(self, user_text: str, model: str) -> str:
         messages = [{"role": "system", "content": self._system_prompt()}]
         messages.extend(
@@ -681,9 +738,14 @@ class Brain:
         )
         messages.append({"role": "user", "content": user_text})
 
+        payload = {"model": model, "messages": messages, "stream": False}
+        if self._ollama_can_think(model):
+            # Thinking models (e.g. qwen3.5) otherwise reason silently for many
+            # seconds before each spoken reply — too slow for voice.
+            payload["think"] = False
         response = httpx.post(
             f"{config.OLLAMA_HOST}/api/chat",
-            json={"model": model, "messages": messages, "stream": False},
+            json=payload,
             timeout=config.OLLAMA_TIMEOUT_SEC,
         )
         response.raise_for_status()

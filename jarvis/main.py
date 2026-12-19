@@ -8,7 +8,7 @@ from PyQt6.QtWidgets import QApplication
 
 from . import config
 from .brain import Brain
-from .conversation_worker import AnnounceWorker, ConversationWorker, TextCommandWorker
+from .conversation_worker import AnnounceWorker, ConversationWorker, ModelLoadWorker, TextCommandWorker
 from .dashboard import SystemDashboard
 from .desktop_services import MainThreadServices
 from .hotkeys import GlobalHotkeyFilter
@@ -68,6 +68,9 @@ class JarvisApp:
         self.text_worker: TextCommandWorker | None = None
         self.announce_worker: AnnounceWorker | None = None
         self._announcement_queue: list[str] = []
+        # Model warm-ups in flight; references kept so the QThreads aren't
+        # garbage-collected while running.
+        self._load_workers: set[ModelLoadWorker] = set()
         self._jarvis_state = "idle"
         self._dashboard_visible = False
         self._asleep = False  # sleep/privacy mode: only wake word or hotkey activates
@@ -148,11 +151,40 @@ class JarvisApp:
         # Reminders toast even while asleep — sleep silences chatter, not alarms.
         if config.TOASTS_ENABLED:
             self.tray.notify("Reminder", text, kind="reminder")
+        self._announce(text)
+
+    def _announce(self, text: str) -> None:
         if self._is_busy():
             # A turn (or another announcement) owns the mic/speakers — queue it.
             self._announcement_queue.append(text)
             return
         self._speak_announcement(text)
+
+    # -- Model loading ("I am ready for you sir") -------------------------------
+
+    def _load_model(self, backend: str) -> None:
+        """Load `backend`'s model in the background, then announce readiness."""
+        if backend.startswith("ollama/"):
+            self.dashboard.bridge.reply_ready.emit(f"Loading {backend.upper()}…")
+        worker = ModelLoadWorker(self.brain, backend)
+        worker.loaded.connect(self._on_model_loaded)
+        worker.failed.connect(self._on_model_load_failed)
+        worker.finished.connect(lambda w=worker: self._load_workers.discard(w))
+        self._load_workers.add(worker)
+        worker.start()
+
+    def _on_model_loaded(self, backend: str) -> None:
+        if backend != self.brain.active_backend:
+            return  # switched again while this one loaded — only the latest speaks
+        print(f"[JARVIS] Model ready: {backend}")
+        self.dashboard.bridge.reply_ready.emit(f"{backend.upper()} is loaded. {config.READY_PHRASE}.")
+        if not self._asleep:  # sleep mode silences chatter
+            self._announce(config.READY_PHRASE)
+
+    def _on_model_load_failed(self, backend: str, message: str) -> None:
+        if backend != self.brain.active_backend:
+            return
+        self._on_dashboard_error(f"Couldn't load {backend}: {message}")
 
     def _speak_announcement(self, text: str) -> None:
         # speech.speak blocks, so it must run off the main thread.
@@ -285,7 +317,7 @@ class JarvisApp:
         try:
             self.brain.set_active_backend(name)
             print(f"[JARVIS] Switched active brain to: {name}")
-            self.dashboard.bridge.reply_ready.emit(f"Switched to {name.upper()}. Ask away.")
+            self._load_model(self.brain.active_backend)
         except ValueError as exc:
             self.dashboard.bridge.reply_ready.emit(str(exc))
 
@@ -293,6 +325,7 @@ class JarvisApp:
         self._update_overlay_visibility()  # hidden at startup: idle + dashboard about to open
         self.dashboard.request_open()
         self.voice_activation.start()
+        self._load_model(self.brain.active_backend)  # warm the default brain, then announce
         print('JARVIS is running. Clap twice or say "hey jarvis" to talk (the orb only '
               "appears while it's listening/thinking/speaking, and stays hidden while the "
               "dashboard is open).")

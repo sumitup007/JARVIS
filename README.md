@@ -48,17 +48,23 @@ and a matching git tag).
 11. **Screenshots & clipboard**: "take a screenshot" (saved to
     Pictures\JARVIS), "what's on my clipboard?", "summarize my clipboard".
 12. **Voice notes**: "take a note: buy milk" / "read my notes".
+13. **Text-to-image**: "draw a fox in the snow" / "generate an image of a
+    castle at sunset" — saved to Pictures\JARVIS and opened. Runs **locally
+    and free by default** on the NVIDIA GPU (Stable Diffusion SDXL-Turbo,
+    ~1 s per image once loaded); Gemini/OpenAI image models are opt-in via
+    `JARVIS_IMAGE_BACKEND` in `.env`. Works with every brain, local ones
+    included.
 
 ### Let it inform
-13. **Daily briefing**: greeting, time/date, real local weather, system
+14. **Daily briefing**: greeting, time/date, real local weather, system
     health, and pending reminders in one spoken paragraph.
-14. **Spoken system report**: "how's my system doing?" reads CPU, memory,
+15. **Spoken system report**: "how's my system doing?" reads CPU, memory,
     disk, GPU, and uptime.
-15. **HUD dashboard**: clock + weather, CPU/memory/GPU/network telemetry with
+16. **HUD dashboard**: clock + weather, CPU/memory/GPU/network telemetry with
     sparklines, top processes, disk drives, recent projects with git status,
     AI usage, reminders card, directives, scratchpad, focus timer — in a
     JARVIS-styled web UI (Ctrl+Alt+D to open).
-16. **Notifications center**: the bell in the dashboard top bar collects
+17. **Notifications center**: the bell in the dashboard top bar collects
     "What's new" release notes (click to read the full changelog), fired
     reminders, and errors, with an unread badge.
 
@@ -70,7 +76,23 @@ and a matching git tag).
   free [Gemini API key](https://aistudio.google.com/apikey) for the cloud
   brain.
 
-## Setup
+## Quick start (one command)
+
+From the project root, in PowerShell or cmd:
+
+```powershell
+.\run
+```
+
+On first run this creates the venv, installs dependencies and Playwright
+Chromium, downloads the Vosk speech model and (with an NVIDIA GPU) the ~7 GB
+local image model, creates `.env`, and starts Ollama
+if it's installed — then launches JARVIS. Later runs skip straight to
+launching (dependencies re-install automatically when `requirements.txt`
+changes; `.\run -Setup` forces it). You still need Python 3 and, for local
+models, Ollama installed. The manual steps below are what it automates.
+
+## Setup (manual)
 
 From the project root (`First project/`), in PowerShell:
 
@@ -133,8 +155,10 @@ in `.env.example`.
 ## Running it
 
 ```powershell
-.\.venv\Scripts\python.exe -m jarvis.main
+.\run
 ```
+
+(or directly: `.\.venv\Scripts\python.exe -m jarvis.main`)
 
 The dashboard opens maximized; the orb appears only while JARVIS is
 listening/thinking/speaking. Quit via the orb's right-click menu.
@@ -166,6 +190,7 @@ jarvis/
   briefing.py             system report, daily briefing, notes
   desktop_services.py     main-thread screenshot/clipboard services
   hotkeys.py              global Ctrl+Alt+J / Ctrl+Alt+D
+  image_gen.py            text-to-image (local SDXL-Turbo / Gemini / OpenAI)
   speech.py               Vosk STT + edge-tts/SAPI5 TTS
   voice_activation.py     wake word + clap detection (shared mic stream)
   conversation_worker.py  voice/text/announcement worker threads

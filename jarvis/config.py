@@ -62,9 +62,23 @@ ANTHROPIC_MODEL = os.getenv("JARVIS_ANTHROPIC_MODEL", "claude-sonnet-5")
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "")
 OPENAI_MODEL = os.getenv("JARVIS_OPENAI_MODEL", "gpt-4o-mini")
 
+# Text-to-image generation: "local" (default — Stable Diffusion on the local
+# GPU, free and offline), "gemini", "openai" (paid cloud APIs, opt-in), or
+# "auto" (local if available, else Gemini, else OpenAI). Images are saved to
+# Pictures/JARVIS.
+IMAGE_BACKEND = os.getenv("JARVIS_IMAGE_BACKEND", "local").strip().lower()
+LOCAL_IMAGE_MODEL = os.getenv("JARVIS_LOCAL_IMAGE_MODEL", "stabilityai/sdxl-turbo")
+LOCAL_IMAGE_STEPS = int(os.getenv("JARVIS_LOCAL_IMAGE_STEPS", "4"))
+GEMINI_IMAGE_MODEL = os.getenv("JARVIS_GEMINI_IMAGE_MODEL", "gemini-2.5-flash-image")
+OPENAI_IMAGE_MODEL = os.getenv("JARVIS_OPENAI_IMAGE_MODEL", "gpt-image-1")
+
 # Which brain answers by default, before you click a different one on the
 # dashboard: "ollama", "gemini", "claude", or "openai".
 DEFAULT_BACKEND = os.getenv("JARVIS_DEFAULT_BACKEND", "ollama").strip().lower()
+
+# Spoken once a brain's model has finished loading (at startup and whenever
+# you switch brains on the dashboard).
+READY_PHRASE = os.getenv("JARVIS_READY_PHRASE", "I am ready for you sir")
 
 # Clap detection tuning
 CLAP_THRESHOLD = float(os.getenv("JARVIS_CLAP_THRESHOLD", "0.15"))

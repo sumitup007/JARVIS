@@ -767,6 +767,32 @@
   .tel-bar-fill.warn { background: var(--amber); }
   .tel-bar-fill.danger { background: var(--red); }
 
+  /* Memory breakdown: stacked bar (who uses RAM / VRAM) + legend */
+  .mem-figure { font-family: var(--font-mono); color: var(--text); }
+  .mem-figure.warn { color: var(--amber); }
+  .mem-figure.danger { color: var(--red); }
+  .mem-stack {
+    display: flex;
+    height: 10px;
+    background: rgba(148, 163, 184, 0.12);
+    border-radius: 4px;
+    overflow: hidden;
+    gap: 1px;
+  }
+  .mem-seg { height: 100%; transition: width 0.5s ease; min-width: 0; }
+  .mem-legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 2px 10px;
+    font-size: 9px;
+    color: var(--text-dim);
+  }
+  .mem-legend span { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+  .mem-legend i {
+    width: 7px; height: 7px; border-radius: 2px; display: inline-block;
+  }
+  .mem-legend b { font-family: var(--font-mono); font-weight: 600; color: var(--text); }
+
   .telemetry-grid {
     display: grid;
     grid-template-columns: 1fr 1fr;
@@ -1524,18 +1550,31 @@
               </svg>
             </div>
           </div>
-          <!-- [MAYA PR#2] Memory bar + sparkline -->
+          <!-- System RAM: stacked breakdown + legend + history -->
           <div class="tel-bar-row">
             <div class="tel-bar-header">
-              <span>MEMORY</span>
-              <span id="mem-val">0%</span>
+              <span>SYSTEM RAM</span>
+              <span class="mem-figure" id="mem-val">—</span>
             </div>
-            <div class="tel-bar-track">
-              <div class="tel-bar-fill" id="mem-bar"></div>
-            </div>
+            <div class="mem-stack" id="ram-stack" role="img" aria-label="System RAM usage"></div>
+            <div class="mem-legend" id="ram-legend"></div>
             <div class="tel-spark-wrap">
               <svg class="tel-spark-svg" viewBox="0 0 200 20" preserveAspectRatio="none">
                 <polyline id="mem-spark" points="" fill="none" stroke="var(--cyan)" stroke-width="1.5"/>
+              </svg>
+            </div>
+          </div>
+          <!-- GPU VRAM: per-model breakdown + legend + history -->
+          <div class="tel-bar-row" id="vram-row">
+            <div class="tel-bar-header">
+              <span id="vram-title">GPU VRAM</span>
+              <span class="mem-figure" id="vram-val">—</span>
+            </div>
+            <div class="mem-stack" id="vram-stack" role="img" aria-label="GPU VRAM usage"></div>
+            <div class="mem-legend" id="vram-legend"></div>
+            <div class="tel-spark-wrap">
+              <svg class="tel-spark-svg" viewBox="0 0 200 20" preserveAspectRatio="none">
+                <polyline id="vram-spark" points="" fill="none" stroke="#a78bfa" stroke-width="1.5"/>
               </svg>
             </div>
           </div>
@@ -1553,9 +1592,9 @@
             <div class="tel-item-sub" id="gpu-temp-sub">Core Temperature</div>
           </div>
           <div class="tel-grid-item">
-            <div class="tel-item-title">GPU VRAM</div>
-            <div class="tel-item-val" id="gpu-vram-val">N/A</div>
-            <div class="tel-item-sub" id="gpu-vram-sub">Used / Total</div>
+            <div class="tel-item-title">Page File</div>
+            <div class="tel-item-val" id="swap-val">N/A</div>
+            <div class="tel-item-sub" id="swap-sub">RAM overflow to disk</div>
           </div>
           <div class="tel-grid-item">
             <div class="tel-item-title">Storage C:</div>
@@ -2061,6 +2100,57 @@
     </div>`).join("");
   }
 
+  // ---------- Memory breakdown rendering ----------
+  const cpuHist = [], memHist = [], vramHist = [];
+  const MEM_COLORS = { jarvis: "#0ea5e9", ollama: "#a78bfa", image: "#f472b6", other: "#64748b" };
+  const MODEL_COLORS = ["#a78bfa", "#818cf8", "#c084fc", "#e879f9", "#6366f1"];
+
+  // Known consumers come from the slow tick; "other apps" is whatever used
+  // memory they don't account for, so the bar always matches the live total.
+  function renderMemory(prefix, usedGB, totalGB, known, figureId) {
+    const segs = [];
+    let accounted = 0;
+    let modelIdx = 0;
+    for (const s of known || []) {
+      const gb = Math.min(s.gb, Math.max(usedGB - accounted, 0));
+      accounted += gb;
+      const color = s.kind === "model" ? MODEL_COLORS[modelIdx++ % MODEL_COLORS.length] : MEM_COLORS[s.kind];
+      segs.push({ label: s.label, gb, color });
+    }
+    segs.push({ label: "Other apps", gb: Math.max(usedGB - accounted, 0), color: MEM_COLORS.other });
+    const freeGB = Math.max(totalGB - usedGB, 0);
+
+    const stack = document.getElementById(prefix + "-stack");
+    stack.innerHTML = segs.filter(s => s.gb > 0.005).map(s =>
+      `<div class="mem-seg" style="width:${(s.gb / totalGB) * 100}%;background:${s.color}" title="${escapeAttr(s.label)}: ${s.gb.toFixed(2)} GB"></div>`
+    ).join("");
+    document.getElementById(prefix + "-legend").innerHTML =
+      segs.filter(s => s.gb >= 0.05).map(s =>
+        `<span><i style="background:${s.color}"></i>${escapeAttr(s.label)} <b>${s.gb.toFixed(1)}</b></span>`
+      ).join("") +
+      `<span><i style="background:rgba(148,163,184,0.25)"></i>Free <b>${freeGB.toFixed(1)}</b></span>`;
+
+    const pct = totalGB ? (usedGB / totalGB) * 100 : 0;
+    const fig = document.getElementById(figureId);
+    fig.textContent = `${usedGB.toFixed(1)} / ${totalGB.toFixed(1)} GB · ${Math.round(pct)}%`;
+    fig.classList.toggle("danger", pct >= 90);
+    fig.classList.toggle("warn", pct >= 75 && pct < 90);
+  }
+
+  function pushSpark(hist, value, polylineId) {
+    hist.push(value);
+    if (hist.length > 60) hist.shift();
+    const el = document.getElementById(polylineId);
+    if (!el) return;
+    const step = 200 / 59;
+    el.setAttribute("points", hist.map((v, i) =>
+      `${(i + 60 - hist.length) * step},${20 - (Math.min(100, Math.max(0, v)) / 100) * 18 - 1}`).join(" "));
+  }
+
+  function escapeAttr(s) {
+    return String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  }
+
   // ---------- Live Dashboard Data Processing ----------
   const sparkHistory = [];
 
@@ -2092,8 +2182,17 @@
     document.getElementById("cpu-val").textContent = Math.round(cpu) + "%";
     setBar("cpu-bar", cpu);
 
-    document.getElementById("mem-val").textContent = Math.round(mem) + "%";
-    setBar("mem-bar", mem);
+    // System RAM + GPU VRAM breakdowns (stacked bars, legends, history)
+    const bd = data.mem_breakdown || { ram: [], vram: [] };
+    if (data.mem_total_gb) {
+      renderMemory("ram", data.mem_used_gb, data.mem_total_gb, bd.ram, "mem-val");
+      pushSpark(memHist, mem, "mem-spark");
+    }
+    if (data.swap_total_gb) {
+      document.getElementById("swap-val").textContent =
+        `${data.swap_used_gb.toFixed(1)} / ${data.swap_total_gb.toFixed(1)} GB`;
+    }
+    pushSpark(cpuHist, cpu, "cpu-spark");
 
     document.getElementById("disk-val").textContent = Math.round(disk) + "%";
 
@@ -2108,15 +2207,18 @@
       document.getElementById("gpu-util-val").textContent = Math.round(data.gpu_util) + "%";
       document.getElementById("gpu-temp-val").textContent = Math.round(data.gpu_temp) + "°C";
       
-      const usedGB = (data.gpu_mem_used / 1024).toFixed(1);
-      const totalGB = (data.gpu_mem_total / 1024).toFixed(1);
-      document.getElementById("gpu-vram-val").textContent = `${usedGB} / ${totalGB} GB`;
-      document.getElementById("gpu-name-sub").textContent = "GTX 1080 Active";
+      const vUsed = data.gpu_mem_used / 1024, vTotal = data.gpu_mem_total / 1024;
+      document.getElementById("gpu-name-sub").textContent = data.gpu_name || "NVIDIA GPU";
+      document.getElementById("vram-title").textContent =
+        "GPU VRAM" + (data.gpu_name ? " · " + data.gpu_name.toUpperCase() : "");
+      document.getElementById("vram-row").style.display = "";
+      renderMemory("vram", vUsed, vTotal, bd.vram, "vram-val");
+      pushSpark(vramHist, vTotal ? (vUsed / vTotal) * 100 : 0, "vram-spark");
     } else {
       document.getElementById("gpu-util-val").textContent = "N/A";
       document.getElementById("gpu-temp-val").textContent = "N/A";
-      document.getElementById("gpu-vram-val").textContent = "N/A";
       document.getElementById("gpu-name-sub").textContent = "No GPU detected";
+      document.getElementById("vram-row").style.display = "none";
     }
 
     // Process Sparkline
