@@ -1,31 +1,38 @@
 # Local model benchmarks
 
-Measured on this machine (GTX 1080 8GB, Windows 10) via Ollama 0.30.10 on 2026-07-10.
-"Cold" = first call after the model is unloaded (includes loading into VRAM).
-"Warm" = model already resident. Voice replies need roughly 40-80 output tokens,
-so anything above ~30 tok/s feels instant when spoken.
+Measured on this machine (RTX 3060 12 GB, Windows 10) via Ollama on 2026-12-18,
+the way JARVIS runs models: thinking disabled for thinking-capable models,
+temperature 0, and the 6 GB per-model VRAM cap (`JARVIS_OLLAMA_MAX_VRAM_GB`).
 
-| Model         | Size   | Cold first reply | Warm reply | Generation | Prompt ingest | Verdict |
-|---------------|--------|------------------|------------|------------|---------------|---------|
-| llama3.2:1b   | 1.3 GB | 6.7 s            | 1.3 s      | 118 tok/s  | 3954 tok/s    | Fastest; fine for quick commands, weakest reasoning |
-| qwen2.5:1.5b  | 1.0 GB | 3.3 s            | 0.6 s      | 89 tok/s   | 3611 tok/s    | Best snappiness-to-quality ratio of the tiny models |
-| llama3.2:3b   | 2.0 GB | 12.2 s           | 2.1 s      | 65 tok/s   | 2812 tok/s    | Default — best balance of quality and speed |
-| gemma3:4b     | 3.3 GB | 12.2 s           | 3.3 s      | 48 tok/s   | 33 tok/s (!)  | Strongest quality, but very slow prompt ingest on this GPU — noticeably laggy as conversation history grows |
+- **Cold** = first reply after the model was unloaded (includes loading it).
+- **Warm** = a ~120-token spoken-style reply with the model resident.
+- **Long-history reply** = a reply with ~2,600 tokens of prior conversation in
+  context, as happens deep into a chat.
+- **Quality** = 10 questions with checkable answers (arithmetic, trick
+  questions, date reasoning, letter counting, exact-format instructions).
+
+| Model        | Loaded (GPU) | Cold    | Warm  | Generation | Prompt ingest | Long-history reply | Quality |
+|--------------|--------------|---------|-------|------------|---------------|--------------------|---------|
+| llama3.2:1b  | 1.4 GB       | 57 s *  | 2.8 s | 101 tok/s  | 7017 tok/s    | 3.3 s              | 4/10    |
+| qwen2.5:1.5b | 1.1 GB       | 5.3 s   | 2.8 s | 93 tok/s   | 4151 tok/s    | 3.0 s              | 4/10    |
+| llama3.2:3b  | 2.4 GB       | 11.8 s  | 2.7 s | 79 tok/s   | 2501 tok/s    | 3.9 s              | 6/10    |
+| gemma3:4b    | 2.7 GB       | 52 s *  | 3.2 s | 62 tok/s   | 254 tok/s     | 13.1 s             | 8/10    |
+| qwen3.5:9b   | 5.2 GB       | 18.1 s  | 3.2 s | 39 tok/s   | 1366 tok/s    | 5.4 s              | 8/10    |
+
+\* Inflated: measured while a 6.6 GB model download was saturating the disk.
 
 ## Conclusions
 
-- **This system handles all four models comfortably.** Nothing came close to
-  timing out, and VRAM (8 GB) fits each of them fully.
-- **Default stays `llama3.2:3b`** — good replies at 65 tok/s with a ~2s warm
-  turnaround.
-- **Switch to `qwen2.5:1.5b` or `llama3.2:1b`** from the dashboard when you want
-  near-instant responses and the questions are simple.
-- **`gemma3:4b` caveat:** generation speed is fine, but prompt ingestion runs at
-  only ~33 tok/s here (its vision-capable architecture doesn't fit this GPU as
-  efficiently), so each turn adds seconds as the chat history grows. Use it for
-  single, quality-sensitive questions rather than long conversations.
-- The previously installed `qwen3-vl:30b` (19 GB) needs ~19 GB of memory versus
-  the 8 GB available on this GPU; it spills to CPU and times out — not usable
-  here, which is why it isn't offered as a backend.
+- **qwen3.5:9b is the new quality pick**: ties gemma3:4b on the quality suite
+  but handles long conversations ~2.5x faster (5.4 s vs 13.1 s), and fits
+  entirely within the 6 GB VRAM cap (5.2 GB loaded).
+- **llama3.2:3b** remains the best all-rounder for snappy replies.
+- **qwen2.5:1.5b / llama3.2:1b** are fastest but fail most reasoning
+  questions — fine for quick commands only.
+- **Removed: qwen3-vl:30b.** 18 GB loaded, only half fit on the GPU; 112 s cold
+  start, 8.7 s warm replies at 20 tok/s, and it failed the quality suite
+  (empty answers). Replaced by qwen3.5:9b.
 
-Reproduce with: `scratchpad bench script → /api/chat, stream:false, keep_alive:0 between models; tokens/sec = eval_count / eval_duration.`
+Reproduce with the scratch benchmark (`/api/chat`, `stream:false`,
+`think:false`, model unloaded via `keep_alive:0` between models; tokens/sec =
+`eval_count / eval_duration`).

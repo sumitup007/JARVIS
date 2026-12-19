@@ -128,6 +128,7 @@ ollama pull llama3.2:3b
 ollama pull llama3.2:1b
 ollama pull qwen2.5:1.5b
 ollama pull gemma3:4b
+ollama pull qwen3.5:9b
 ```
 
 **Every model installed in Ollama is auto-discovered at startup** and becomes
@@ -209,8 +210,16 @@ jarvis_data/              runtime data: reminders, notes, memory (gitignored)
   (`ollama list` starts it).
 - **Wake word/clap flaky**: tune `JARVIS_VOSK_VOICE_THRESHOLD` /
   `JARVIS_CLAP_THRESHOLD` in `.env`.
-- **gemma3:4b feels slow in long chats**: expected on 8 GB GPUs — see
-  docs/BENCHMARKS.md; prefer llama3.2:3b or qwen2.5:1.5b for conversation.
+- **gemma3:4b feels slow in long chats**: its prompt ingest is slow on this
+  GPU — see docs/BENCHMARKS.md; prefer qwen3.5:9b (same quality, ~5x faster
+  with history) or llama3.2:3b for conversation.
+- **GPU memory cap**: each local model is limited to
+  `JARVIS_OLLAMA_MAX_VRAM_GB` (default 6) of GPU memory; layers beyond that
+  run from system RAM (slower). Calibrated once per model and cached in
+  `jarvis_data/vram_calibration.json` — delete that file to recalibrate.
+- **No voice**: JARVIS prints `[Speech] edge-tts failed ...` in the console
+  when the online voice is unavailable and falls back to the offline Windows
+  voice; `pip install -U edge-tts` usually fixes a 403 from Microsoft.
 - **Cloud brain errors**: the orb turns red and stays red until the next
   successful reply; the reason appears on the dashboard and in the
   notifications bell.

@@ -13,6 +13,10 @@ OLLAMA_MODEL = os.getenv("JARVIS_OLLAMA_MODEL", "llama3.2:3b")
 # Generous default: large local models can take a while to load into memory on
 # the first call after Ollama starts (subsequent calls are much faster).
 OLLAMA_TIMEOUT_SEC = float(os.getenv("JARVIS_OLLAMA_TIMEOUT", "180"))
+# Max GPU memory (GB) one local model may use; layers beyond it run from system
+# RAM on the CPU (slower). 0 = no cap. Calibrated once per model (ollama_vram.py).
+OLLAMA_MAX_VRAM_GB = float(os.getenv("JARVIS_OLLAMA_MAX_VRAM_GB", "6"))
+VRAM_CALIBRATION_PATH = Path(__file__).resolve().parent.parent / "jarvis_data" / "vram_calibration.json"
 
 # Local models offered as switchable backends on the dashboard (all served by
 # the local Ollama runtime — each gets its own button).
@@ -22,7 +26,7 @@ OLLAMA_TIMEOUT_SEC = float(os.getenv("JARVIS_OLLAMA_TIMEOUT", "180"))
 # first, with any additionally installed models appended; if Ollama is
 # unreachable at startup, the well-known set below is used so the dashboard
 # still renders sensible (disabled) buttons.
-_FALLBACK_LOCAL_MODELS = "llama3.2:3b,llama3.2:1b,qwen2.5:1.5b,gemma3:4b"
+_FALLBACK_LOCAL_MODELS = "llama3.2:3b,llama3.2:1b,qwen2.5:1.5b,gemma3:4b,qwen3.5:9b"
 
 
 def _discover_local_models() -> list[str]:
@@ -79,6 +83,9 @@ DEFAULT_BACKEND = os.getenv("JARVIS_DEFAULT_BACKEND", "ollama").strip().lower()
 # Spoken once a brain's model has finished loading (at startup and whenever
 # you switch brains on the dashboard).
 READY_PHRASE = os.getenv("JARVIS_READY_PHRASE", "I am ready for you sir")
+
+# Speak replies to commands typed in the dashboard (voice turns always speak).
+SPEAK_TYPED_REPLIES = os.getenv("JARVIS_SPEAK_TYPED_REPLIES", "true").strip().lower() in ("1", "true", "yes", "on")
 
 # Clap detection tuning
 CLAP_THRESHOLD = float(os.getenv("JARVIS_CLAP_THRESHOLD", "0.15"))

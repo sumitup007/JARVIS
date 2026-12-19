@@ -21,35 +21,51 @@ from . import config
 
 vosk.SetLogLevel(-1)
 
-_tts_engine = None
 _vosk_model = None
 
 
-def _get_tts_engine():
-    global _tts_engine
-    if _tts_engine is None:
-        _tts_engine = pyttsx3.init()
-        _tts_engine.setProperty("rate", config.TTS_RATE)
-        if config.TTS_VOICE_HINT:
-            for voice in _tts_engine.getProperty("voices"):
-                if config.TTS_VOICE_HINT in voice.name.lower():
-                    _tts_engine.setProperty("voice", voice.id)
-                    break
-    return _tts_engine
+def _new_tts_engine():
+    # A fresh engine per call: speech runs on whichever worker thread is
+    # active, and a pyttsx3/SAPI engine reused across threads goes silent
+    # after its first runAndWait().
+    engine = pyttsx3.init()
+    engine.setProperty("rate", config.TTS_RATE)
+    if config.TTS_VOICE_HINT:
+        for voice in engine.getProperty("voices"):
+            if config.TTS_VOICE_HINT in voice.name.lower():
+                engine.setProperty("voice", voice.id)
+                break
+    return engine
 
 
 def _speak_sapi_fallback(text: str) -> None:
-    engine = _get_tts_engine()
-    engine.say(text)
-    engine.runAndWait()
+    engine = _new_tts_engine()
+    try:
+        engine.say(text)
+        engine.runAndWait()
+    finally:
+        engine.stop()
 
 
 def _play_mp3(path: str) -> None:
+    """Play an MP3 via MCI. Raises on any MCI error so speak() can fall back
+    to SAPI instead of failing silently."""
     winmm = ctypes.windll.winmm
     alias = "jarvis_tts"
-    winmm.mciSendStringW(f'open "{path}" type mpegvideo alias {alias}', None, 0, None)
-    winmm.mciSendStringW(f"play {alias} wait", None, 0, None)
-    winmm.mciSendStringW(f"close {alias}", None, 0, None)
+
+    def mci(command: str) -> None:
+        rc = winmm.mciSendStringW(command, None, 0, None)
+        if rc:
+            buf = ctypes.create_unicode_buffer(256)
+            winmm.mciGetErrorStringW(rc, buf, 256)
+            raise RuntimeError(f"MCI error {rc}: {buf.value}")
+
+    winmm.mciSendStringW(f"close {alias}", None, 0, None)  # clear any stale alias
+    mci(f'open "{path}" type mpegvideo alias {alias}')
+    try:
+        mci(f"play {alias} wait")
+    finally:
+        winmm.mciSendStringW(f"close {alias}", None, 0, None)
 
 
 async def _speak_edge_async(text: str) -> None:
@@ -74,7 +90,8 @@ def speak(text: str) -> None:
         return
     try:
         asyncio.run(_speak_edge_async(text))
-    except Exception:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001
+        print(f"[Speech] edge-tts failed ({type(exc).__name__}: {str(exc)[:120]}); using offline voice")
         _speak_sapi_fallback(text)
 
 

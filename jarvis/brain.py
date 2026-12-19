@@ -10,7 +10,7 @@ import json
 
 import httpx
 
-from . import briefing, config, image_gen, knowledge, memory, system_control, weather
+from . import briefing, config, image_gen, knowledge, memory, ollama_vram, system_control, weather
 from .browser_control import BrowserController, BrowserError
 
 SYSTEM_PROMPT = (
@@ -708,10 +708,14 @@ class Brain:
         to load); raises if a local model can't be loaded."""
         if not backend.startswith("ollama/"):
             return
-        # An empty prompt makes Ollama load the model and return immediately.
+        model = backend.split("/", 1)[1]
+        # Free the GPU of the previous brain so the VRAM cap stays meaningful.
+        ollama_vram.unload_others(model)
+        # An empty prompt makes Ollama load the model and return immediately;
+        # options_for() calibrates the VRAM cap first if this model is new.
         response = httpx.post(
             f"{config.OLLAMA_HOST}/api/generate",
-            json={"model": backend.split("/", 1)[1], "prompt": ""},
+            json={"model": model, "prompt": "", "options": ollama_vram.options_for(model)},
             timeout=config.OLLAMA_TIMEOUT_SEC,
         )
         response.raise_for_status()
@@ -738,7 +742,8 @@ class Brain:
         )
         messages.append({"role": "user", "content": user_text})
 
-        payload = {"model": model, "messages": messages, "stream": False}
+        payload = {"model": model, "messages": messages, "stream": False,
+                   "options": ollama_vram.options_for(model)}
         if self._ollama_can_think(model):
             # Thinking models (e.g. qwen3.5) otherwise reason silently for many
             # seconds before each spoken reply — too slow for voice.

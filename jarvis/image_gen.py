@@ -116,22 +116,67 @@ def local_available() -> bool:
     return _local_ok
 
 
+_hf_tls_fixed = False
+
+
+def _fix_hf_tls() -> None:
+    """Give huggingface_hub a plain stdlib TLS context.
+
+    Its HTTP client otherwise builds a truststore SSLContext, which recurses
+    infinitely on Python 3.14 (RecursionError on every download). The stdlib
+    context on Windows still loads the system certificate stores, so HTTPS
+    scanning by antivirus (the reason pip-system-certs is installed) keeps
+    working."""
+    global _hf_tls_fixed
+    if _hf_tls_fixed:
+        return
+    import ssl
+
+    import httpx2
+    from huggingface_hub import set_client_factory
+    from huggingface_hub.utils._http import hf_request_event_hook
+
+    ctx = ssl.create_default_context()
+    set_client_factory(lambda: httpx2.Client(
+        verify=ctx, event_hooks={"request": [hf_request_event_hook]},
+        follow_redirects=True, timeout=None,
+    ))
+    _hf_tls_fixed = True
+
+
 def prefetch_local_model() -> None:
-    """Download the local model weights without loading them (used by the launcher)."""
+    """Download the local model weights without loading them (used by the
+    launcher). Raises if the weights aren't in the cache afterwards, so the
+    launcher never records a download that didn't happen."""
+    _fix_hf_tls()
     from diffusers import DiffusionPipeline
+    from huggingface_hub import hf_hub_download
+
     DiffusionPipeline.download(config.LOCAL_IMAGE_MODEL, variant="fp16")
+    hf_hub_download(config.LOCAL_IMAGE_MODEL, "model_index.json", local_files_only=True)
 
 
 def _local(prompt: str) -> bytes | None:
     global _local_pipe
+    _fix_hf_tls()
     import torch
     from diffusers import AutoPipelineForText2Image
 
     with _local_lock:  # one generation at a time; also guards the lazy load
         if _local_pipe is None:
-            _local_pipe = AutoPipelineForText2Image.from_pretrained(
-                config.LOCAL_IMAGE_MODEL, torch_dtype=torch.float16, variant="fp16",
-            ).to("cuda")
+            kwargs = {"torch_dtype": torch.float16, "variant": "fp16"}
+            try:
+                # Offline first: the launcher pre-downloads the weights, so the
+                # online revision check is unnecessary.
+                _local_pipe = AutoPipelineForText2Image.from_pretrained(
+                    config.LOCAL_IMAGE_MODEL, local_files_only=True, **kwargs)
+            except OSError:  # not cached yet: download it
+                _local_pipe = AutoPipelineForText2Image.from_pretrained(
+                    config.LOCAL_IMAGE_MODEL, **kwargs)
+            # Keep only the component currently running (text encoders, UNet,
+            # VAE) on the GPU: ~5 GB peak instead of ~7 GB, so the image model
+            # fits beside a capped local LLM on a 12 GB card.
+            _local_pipe.enable_model_cpu_offload()
             _local_pipe.set_progress_bar_config(disable=True)
         # Turbo models are distilled for few steps with no classifier-free guidance.
         image = _local_pipe(

@@ -303,6 +303,10 @@ class JarvisApp:
         self.dashboard.set_last_backend(self.brain.last_backend or "—")
         self.dashboard.set_last_error(None)
         self._on_state_changed("idle")
+        if config.SPEAK_TYPED_REPLIES:
+            # The text worker is still finishing, so this queues and is spoken
+            # by _on_text_command_finished (voice activation suspended meanwhile).
+            self._announce(reply)
 
     def _on_dashboard_error(self, message: str) -> None:
         print(f"[JARVIS error] {message}")
