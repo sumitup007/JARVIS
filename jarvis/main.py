@@ -6,12 +6,13 @@ import time
 from PyQt6.QtCore import QObject, QTimer, pyqtSignal
 from PyQt6.QtWidgets import QApplication
 
-from . import config, downloads, image_setup
+from . import config, downloads, image_setup, screen_agent
 from .brain import Brain, local_backend_id
 from .conversation_worker import AnnounceWorker, ConversationWorker, ModelLoadWorker, TextCommandWorker
 from .dashboard import SystemDashboard
 from .desktop_services import MainThreadServices
 from .hotkeys import GlobalHotkeyFilter
+from .ink_overlay import InkOverlay
 from .overlay import JarvisOverlay
 from .reminders import ReminderStore
 from .tray import JarvisTray
@@ -35,6 +36,14 @@ class _AppSignals(QObject):
 
     sleep_requested = pyqtSignal()
     download_finished = pyqtSignal(dict)  # downloads.py task info, from its worker thread
+    agent_event = pyqtSignal(str, dict)   # screen_agent events, from the agent's thread
+
+AGENT_BANNERS = {
+    "drive": "JARVIS is controlling the screen  ·  Esc Esc or say \"stop\"",
+    "background": "JARVIS is working in the background  ·  say \"stop\"",
+    "guide": "JARVIS guide  ·  follow the pointer  ·  say \"stop\" when you're done",
+    "dry-run": "JARVIS is planning (dry run)",
+}
 
 
 class JarvisApp:
@@ -111,6 +120,14 @@ class JarvisApp:
         self._download_status_timer.timeout.connect(self._refresh_download_status)
         self._download_status_timer.start(2000)
         self.app.aboutToQuit.connect(image_setup.shutdown)
+
+        # Screen agent ("take over and ..."): runs on its own thread; its
+        # events are spoken, toasted, and drawn by the click-through ink layer.
+        self.ink = InkOverlay()
+        self._listen_after_announcement = False  # agent asked a yes/no question
+        self._signals.agent_event.connect(self._on_agent_event)
+        screen_agent.agent.add_listener(self._signals.agent_event.emit)
+        self.app.aboutToQuit.connect(lambda: screen_agent.agent.stop("JARVIS is closing"))
 
     def _is_busy(self) -> bool:
         return (
@@ -280,8 +297,46 @@ class JarvisApp:
     def _on_announcement_finished(self) -> None:
         if self._announcement_queue:
             self._speak_announcement(self._announcement_queue.pop(0))
+        elif self._listen_after_announcement and screen_agent.agent.pending_question:
+            # The screen agent asked "should I send it?" — listen for the
+            # answer without needing the wake word. (A moment's delay lets the
+            # announce thread fully finish, or start_turn would see it busy.)
+            self._listen_after_announcement = False
+            QTimer.singleShot(200, lambda: self.start_turn("agent_question"))
         else:
             self.voice_activation.resume()
+
+    # -- Screen agent --------------------------------------------------------
+
+    def _on_agent_event(self, kind: str, payload: dict) -> None:
+        """Main thread: an event from screen_agent's worker thread."""
+        text = payload.get("text", "")
+        if kind == "ink":
+            self.ink.draw_requested.emit(payload.get("shapes", []))
+        elif kind == "started":
+            mode = payload.get("mode", "drive")
+            self.ink.banner_requested.emit(AGENT_BANNERS.get(mode, ""))
+            self.tray.set_activity(f"Screen agent: {payload.get('task', '')[:60]}")
+            # The dashboard would hide the app the agent needs to see and click.
+            if self._dashboard_visible and mode != "background":
+                self.dashboard.showMinimized()
+        elif kind == "step":
+            self.tray.set_activity(f"Screen agent: step {payload.get('step')}")
+        elif kind in ("say", "paused"):
+            self._announce(text)
+        elif kind == "ask":
+            self.dashboard.bridge.reply_ready.emit(text)
+            if config.TOASTS_ENABLED:
+                self.tray.notify("JARVIS needs your OK", text, kind="info")
+            self._listen_after_announcement = True
+            self._announce(text)
+        elif kind in ("done", "failed", "stopped"):
+            self.ink.banner_requested.emit("")
+            self.tray.set_activity("")
+            self.dashboard.add_notification(text[:80], body=text,
+                                            kind="error" if kind == "failed" else "info")
+            self.dashboard.bridge.reply_ready.emit(text)
+            self._announce(text)
 
     # -- Sleep / privacy mode ----------------------------------------------
 

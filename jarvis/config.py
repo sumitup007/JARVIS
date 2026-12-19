@@ -90,6 +90,27 @@ USER_NAME_SPOKEN = os.getenv("JARVIS_USER_NAME_SPOKEN", "Sumit up").strip() or U
 # you switch brains on the dashboard).
 READY_PHRASE = os.getenv("JARVIS_READY_PHRASE", f"I am ready for you, {USER_NAME}")
 
+# Screen agent ("take over and ...", see screen_agent.py): a vision model looks
+# at the screen and drives the mouse and keyboard.
+#   AGENT_MODEL: "auto" (the active brain if it can see images — screenshots
+#   only go to a cloud service when you've picked a cloud brain — otherwise
+#   the best installed local vision model), or "gemini" / "claude" /
+#   "openai" / "ollama/<model>".
+#   AGENT_MODE: default for tasks that don't say — "drive" (real mouse and
+#   keyboard), "background" (only presses/fills controls via accessibility;
+#   the pointer never moves), "dry-run" (plans, does nothing), or "guide"
+#   (points at things on screen and tells you what to click).
+AGENT_MODEL = os.getenv("JARVIS_AGENT_MODEL", "auto").strip()
+AGENT_MODE = os.getenv("JARVIS_AGENT_MODE", "drive").strip().lower()
+AGENT_MAX_STEPS = int(os.getenv("JARVIS_AGENT_MAX_STEPS", "30"))
+AGENT_IMAGE_WIDTH = int(os.getenv("JARVIS_AGENT_IMAGE_WIDTH", "1280"))
+AGENT_LOCAL_IMAGE_WIDTH = int(os.getenv("JARVIS_AGENT_LOCAL_IMAGE_WIDTH", "1024"))
+# Ask before sending messages, deleting, buying, entering passwords, or
+# running commands. Turning this off is like freefall's Settings > Safety.
+AGENT_CONFIRM_RISKY = os.getenv("JARVIS_AGENT_CONFIRM_RISKY", "true").strip().lower() in ("1", "true", "yes", "on")
+AGENT_LOCAL_VISION_MODELS = [m.strip() for m in os.getenv(
+    "JARVIS_AGENT_LOCAL_VISION_MODELS", "qwen3.5:9b,gemma3:4b").split(",") if m.strip()]
+
 # Speak replies to commands typed in the dashboard (voice turns always speak).
 SPEAK_TYPED_REPLIES = os.getenv("JARVIS_SPEAK_TYPED_REPLIES", "true").strip().lower() in ("1", "true", "yes", "on")
 

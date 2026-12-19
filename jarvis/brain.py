@@ -10,8 +10,8 @@ import json
 
 import httpx
 
-from . import (briefing, config, downloads, image_gen, knowledge, memory, ollama_vram,
-               system_control, weather)
+from . import (briefing, config, downloads, image_gen, instant_commands, knowledge, memory,
+               ollama_vram, screen_agent, system_control, weather)
 from .browser_control import BrowserController, BrowserError
 
 SYSTEM_PROMPT = (
@@ -28,7 +28,10 @@ SYSTEM_PROMPT = (
     "performance, speed, resource usage, CPU, memory, RAM, disk space, or how the computer is "
     "running. You can also control this PC directly via tools: open or close applications, "
     "set/mute the system volume, control media playback (play/pause, next, previous), and "
-    "lock the screen. You can set spoken reminders, timers, and alarms with the set_reminder tool "
+    "lock the screen. For anything that takes clicking and typing in the user's own desktop apps "
+    "or their real browser window, use operate_computer — it sees the screen and drives the mouse "
+    "and keyboard in the background (use mode 'guide' to show the user where to click instead). "
+    "You can set spoken reminders, timers, and alarms with the set_reminder tool "
     "(pass the user's time phrase verbatim, including recurring ones like 'every day at 9 am' or "
     "'every weekday at 8:15'), list them, and cancel them — JARVIS will announce "
     "each one aloud when it's due. You also have persistent memory that survives restarts: when the "
@@ -229,6 +232,26 @@ SYSTEM_CONTROL_TOOLS = [
         "name": "lock_screen",
         "description": "Lock the Windows workstation (like pressing Win+L). Use when the user asks to lock the screen or PC.",
         "parameters": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "operate_computer",
+        "description": "Operate the user's real PC screen with the mouse and keyboard to carry out a "
+        "multi-step task in any desktop app or their own browser window — e.g. 'open chrome and "
+        "search for cats', 'in Spotify play my liked songs', 'reply on my way to Sam on WhatsApp', "
+        "'turn on dark mode in Settings'. Runs in the background and reports back when done; it "
+        "asks the user before sending, deleting, buying or entering passwords. Use mode 'guide' "
+        "when the user wants to be SHOWN how to do something rather than have it done.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "task": {"type": "string", "description": "The full task in the user's words, with all details"},
+                "mode": {"type": "string", "enum": ["drive", "background", "guide", "dry-run"],
+                         "description": "drive (default): real mouse/keyboard. background: only presses "
+                         "and fills controls, the pointer never moves. guide: point at things and explain, "
+                         "never act. dry-run: plan only."},
+            },
+            "required": ["task"],
+        },
     },
 ]
 
@@ -547,12 +570,9 @@ class Brain:
         requested = downloads.match_download_request(user_text)
         if requested:
             return self._download_model_reply(requested)
-        # "open chrome" — launched directly on every brain: local models have
-        # no tool use, and even cloud ones are slower and less reliable at it.
-        # Anything that isn't a findable app falls through to the brain.
-        app = system_control.match_open_request(user_text)
-        if app and system_control.find_app(app) is not None:
-            return system_control.open_app(app)
+        reply = self._pc_control_reply(backend, user_text)
+        if reply is not None:
+            return reply
         if backend == "gemini":
             if not config.GEMINI_API_KEY:
                 raise RuntimeError("GEMINI_API_KEY is not set in .env")
@@ -577,6 +597,45 @@ class Brain:
                 raise RuntimeError("OPENAI_API_KEY is not set in .env")
             return self._ask_openai(user_text)
         raise RuntimeError(f"Unknown backend: {backend}")
+
+    def _pc_control_reply(self, backend: str, user_text: str) -> str | None:
+        """PC control that works on every brain (local models have no tools),
+        handled before any model is asked. None if `user_text` isn't one."""
+        agent = screen_agent.agent
+        # The screen agent asked "should I send it?" — this is the answer.
+        if agent.pending_question is not None:
+            answer = screen_agent.match_answer(user_text)
+            if answer is not None:
+                agent.answer(answer)
+                return "Going ahead." if answer else "Okay, I won't."
+        if agent.running and screen_agent.match_stop(user_text):
+            agent.stop()
+            return "Stopped."
+        # "take over and ...", "guide me to ...", "open chrome and search for cats"
+        request = screen_agent.match_request(user_text)
+        if request is not None:
+            task, mode = request
+            return self._start_screen_task(task, mode, backend)
+        # "scroll down", "next tab", "press ctrl+t", "type hello"
+        action = instant_commands.match(user_text)
+        if action is not None:
+            try:
+                return action()
+            except OSError as exc:
+                return f"Windows blocked that: {exc}"
+        # "open chrome": launched directly. Anything that isn't a findable
+        # app falls through to the brain.
+        app = system_control.match_open_request(user_text)
+        if app and system_control.find_app(app) is not None:
+            return system_control.open_app(app)
+        return None
+
+    @staticmethod
+    def _start_screen_task(task: str, mode: str, backend: str) -> str:
+        try:
+            return screen_agent.agent.start(task, mode, backend)
+        except screen_agent.AgentError as exc:
+            return str(exc)
 
     _SYSTEM_CONTROL_HANDLERS = {
         "open_app": system_control.open_app,
@@ -613,6 +672,9 @@ class Brain:
             handler = self._SYSTEM_CONTROL_HANDLERS.get(name)
             if handler is not None:
                 return handler(**args)
+            if name == "operate_computer":
+                return self._start_screen_task(args.get("task", ""), args.get("mode") or config.AGENT_MODE,
+                                               self.active_backend)
             handler = self._MEMORY_HANDLERS.get(name)
             if handler is not None:
                 if name == "wipe_memory":
@@ -772,9 +834,10 @@ class Brain:
         no_tools = (
             "\n\nIMPORTANT: on this local brain you have NO tools — you cannot open apps or "
             "websites, click, search the web, set reminders, or control the PC yourself. Never "
-            "claim you did. If asked to, say you can't do that from the local brain, and suggest "
-            "saying just 'open' plus the app name (for example 'open chrome'), which JARVIS "
-            "handles directly, or switching to a cloud brain on the dashboard."
+            "claim you did. If asked to, say you can't do that yourself, and suggest phrasing it as "
+            "'take over and' followed by the task (for example 'take over and turn on dark mode "
+            "in Settings') — JARVIS's screen agent then does it on screen — or just 'open' plus "
+            "an app name, or 'guide me to' plus the task to be shown where to click."
         )
         messages = [{"role": "system", "content": self._system_prompt() + no_tools}]
         messages.extend(
