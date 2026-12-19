@@ -132,7 +132,7 @@ def prewarm(phrases) -> None:
     in the background, so they play instantly the first time they're needed."""
     def run() -> None:
         for phrase in phrases:
-            text = speakable(phrase)
+            text = _spoken_form(phrase)
             path = _cache_path(text)
             if not text or len(text) > _CACHEABLE_CHARS or path.exists():
                 continue
@@ -208,10 +208,21 @@ def speakable(text: str) -> str:
     return re.sub(r"\s{2,}", " ", text).strip()
 
 
+def _say_user_name(text: str) -> str:
+    """Swap the written user name for its spoken form ("SUMITUP" -> "Sumit up")."""
+    name = re.escape(config.USER_NAME)
+    return re.sub(rf"\b{name}\b", config.USER_NAME_SPOKEN, text, flags=re.IGNORECASE)
+
+
+def _spoken_form(text: str) -> str:
+    """Exactly what speak() says for `text` (so prewarmed phrases hit the cache)."""
+    return _say_user_name(speakable(text))
+
+
 def speak(text: str) -> None:
     """Blocking text-to-speech: a natural neural voice (edge-tts,
     JARVIS_EDGE_TTS_VOICE), with the offline Windows SAPI5 voice as fallback."""
-    text = speakable(text or "")
+    text = _spoken_form(text or "")
     if not text:
         return
     try:

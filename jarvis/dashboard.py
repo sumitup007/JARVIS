@@ -332,6 +332,13 @@ class SystemDashboard(QWidget):
         })
         del self._notifications[50:]  # keep the panel bounded
 
+    def show_text(self, title: str, body: str) -> None:
+        """Main thread: open the dashboard with `body` in its text viewer (the
+        same one notification bodies open in)."""
+        self._show_and_raise()
+        script = f"openNotesModal({json.dumps(title)}, {json.dumps(body)}, false);"
+        self._view.page().runJavaScript(script)
+
     def _mark_notifications_read(self) -> None:
         for item in self._notifications:
             item["read"] = True

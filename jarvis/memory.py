@@ -174,7 +174,7 @@ def wipe_all() -> str:
             except FileNotFoundError:
                 pass
         if not removed:
-            return "My memory was already empty, sir."
+            return f"My memory was already empty, {config.USER_NAME}."
         return "Memory wiped — conversation history and all stored facts are gone."
     except Exception as exc:  # noqa: BLE001
         return f"I couldn't wipe my memory: {exc}"

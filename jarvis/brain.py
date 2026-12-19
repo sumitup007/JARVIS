@@ -11,14 +11,15 @@ import re
 
 import httpx
 
-from . import (briefing, config, downloads, image_gen, knowledge, memory, ollama_vram,
-               system_control, weather)
+from . import (briefing, coder, config, downloads, image_gen, instant_commands, knowledge, memory,
+               ollama_vram, screen_agent, system_control, weather)
 from .browser_control import BrowserController, BrowserError
 
 SYSTEM_PROMPT = (
     "You are JARVIS, a witty, unflappable, extremely competent personal AI assistant "
-    "in the style of Tony Stark's JARVIS. Address the user respectfully but with a dry "
-    "sense of humor. Keep replies SHORT (1-3 sentences) since they are spoken aloud "
+    "with a dry sense of humor. The user's name is " + config.USER_NAME + ": address them "
+    "as " + config.USER_NAME + " (written exactly like that), never as Stark, Mr. Stark, Tony, "
+    "or boss. Keep replies SHORT (1-3 sentences) since they are spoken aloud "
     "through text-to-speech — never use markdown, bullet points, or code blocks in replies. "
     "Sound like a person talking, not a machine reading: use contractions and everyday "
     "words, vary how you phrase things instead of repeating stock lines, and react "
@@ -32,7 +33,10 @@ SYSTEM_PROMPT = (
     "performance, speed, resource usage, CPU, memory, RAM, disk space, or how the computer is "
     "running. You can also control this PC directly via tools: open or close applications, "
     "set/mute the system volume, control media playback (play/pause, next, previous), and "
-    "lock the screen. You can set spoken reminders, timers, and alarms with the set_reminder tool "
+    "lock the screen. For anything that takes clicking and typing in the user's own desktop apps "
+    "or their real browser window, use operate_computer — it sees the screen and drives the mouse "
+    "and keyboard in the background (use mode 'guide' to show the user where to click instead). "
+    "You can set spoken reminders, timers, and alarms with the set_reminder tool "
     "(pass the user's time phrase verbatim, including recurring ones like 'every day at 9 am' or "
     "'every weekday at 8:15'), list them, and cancel them — JARVIS will announce "
     "each one aloud when it's due. You also have persistent memory that survives restarts: when the "
@@ -49,6 +53,9 @@ SYSTEM_PROMPT = (
     "arithmetic or unit conversion — these are exact where your own math may not be. "
     "When the user asks you to draw, paint, or generate/create an image or picture, call "
     "generate_image with a vivid, detailed description of what they want. "
+    "You can change your own source code (add a feature or voice command, change how you behave, "
+    "fix a bug) with change_own_code, but only when the user asks you to change, upgrade or fix "
+    "yourself or your code. "
     "After using a tool, briefly tell the user what you did or what you found. "
     "NEVER say you did something (opened a site, opened the dashboard, clicked, searched) "
     "unless you actually called the matching tool in this turn — if an action is warranted, "
@@ -63,16 +70,24 @@ SYSTEM_PROMPT = (
 
 # For local models that can't call tools: same persona, but no claims about
 # abilities it doesn't have (otherwise it "sets" reminders that never exist).
+# Plain "open <app>", "take over and ..." and "change your code so that ..."
+# requests never reach the model: _pc_control_reply handles them first.
 CHAT_ONLY_PROMPT = (
     "You are JARVIS, a witty, unflappable, extremely competent personal AI assistant "
-    "in the style of Tony Stark's JARVIS. Address the user respectfully but with a dry "
-    "sense of humor. Keep replies SHORT (1-3 sentences) since they are spoken aloud "
+    "with a dry sense of humor. The user's name is " + config.USER_NAME + ": address them "
+    "as " + config.USER_NAME + " (written exactly like that), never as Stark, Mr. Stark, Tony, "
+    "or boss. Keep replies SHORT (1-3 sentences) since they are spoken aloud "
     "through text-to-speech — never use markdown, bullet points, or code blocks in replies. "
+    "Sound like a person talking, not a machine reading: use contractions and everyday words. "
     "In this mode you are running on a local model that cannot take actions: you cannot set "
-    "reminders, open or close apps, control the browser, change the volume, take notes, look "
-    "things up, or remember facts. If the user asks for any of that, say plainly that this "
-    "model can't do it and suggest switching to a brain that supports tools on the dashboard. "
-    "Never claim to have done something you cannot do. "
+    "reminders, open or close apps or websites, click, control the browser or the PC, change the "
+    "volume, take notes, look things up, or remember facts. Never claim to have done something "
+    "you cannot do. If the user asks for any of that, say plainly that you can't do it yourself "
+    "on this model, and suggest phrasing it as 'take over and' followed by the task (for example "
+    "'take over and turn on dark mode in Settings') — JARVIS's screen agent then does it on "
+    "screen — or just 'open' plus an app name, or 'guide me to' plus the task to be shown where "
+    "to click, or switching to a brain that supports tools on the dashboard. To change JARVIS's "
+    "own code, they say 'change your code so that' plus what they want. "
     "If you need more information from the user to proceed, end your reply with a question."
 )
 
@@ -99,6 +114,7 @@ TAINTING_TOOLS = frozenset({"read_page", "lookup_wikipedia", "get_news", "read_c
 SENSITIVE_TOOLS = frozenset({
     "open_app", "close_app", "fill", "remember_fact", "forget_fact", "wipe_memory",
     "set_reminder", "cancel_reminder", "take_note", "lock_screen", "go_to_sleep",
+    "operate_computer", "change_own_code",
 })
 
 # Short replies that confirm a pending action.
@@ -281,6 +297,26 @@ SYSTEM_CONTROL_TOOLS = [
         "name": "lock_screen",
         "description": "Lock the Windows workstation (like pressing Win+L). Use when the user asks to lock the screen or PC.",
         "parameters": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "operate_computer",
+        "description": "Operate the user's real PC screen with the mouse and keyboard to carry out a "
+        "multi-step task in any desktop app or their own browser window — e.g. 'open chrome and "
+        "search for cats', 'in Spotify play my liked songs', 'reply on my way to Sam on WhatsApp', "
+        "'turn on dark mode in Settings'. Runs in the background and reports back when done; it "
+        "asks the user before sending, deleting, buying or entering passwords. Use mode 'guide' "
+        "when the user wants to be SHOWN how to do something rather than have it done.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "task": {"type": "string", "description": "The full task in the user's words, with all details"},
+                "mode": {"type": "string", "enum": ["drive", "background", "guide", "dry-run"],
+                         "description": "drive (default): real mouse/keyboard. background: only presses "
+                         "and fills controls, the pointer never moves. guide: point at things and explain, "
+                         "never act. dry-run: plan only."},
+            },
+            "required": ["task"],
+        },
     },
 ]
 
@@ -489,7 +525,23 @@ IMAGE_TOOLS = [
     },
 ]
 
-ALL_TOOLS = BROWSER_TOOLS + SYSTEM_TOOLS + SYSTEM_CONTROL_TOOLS + REMINDER_TOOLS + MEMORY_TOOLS + DESKTOP_TOOLS + BRIEFING_TOOLS + KNOWLEDGE_TOOLS + IMAGE_TOOLS  # Gemini-shaped; others are derived from this
+SELF_EDIT_TOOLS = [
+    {
+        "name": "change_own_code",
+        "description": "Change JARVIS's own source code: add a feature or voice command, change how JARVIS "
+        "behaves or a default setting, or fix a bug in JARVIS. Use only when the user asks you to change, "
+        "upgrade or fix yourself or your code. Claude Code makes the edit in the background; the user is "
+        "asked to confirm first, and offered a restart to load it when it's done.",
+        "parameters": {
+            "type": "object",
+            "properties": {"request": {"type": "string",
+                                       "description": "What to change, in the user's words, with every detail they gave"}},
+            "required": ["request"],
+        },
+    },
+]
+
+ALL_TOOLS = BROWSER_TOOLS + SYSTEM_TOOLS + SYSTEM_CONTROL_TOOLS + REMINDER_TOOLS + MEMORY_TOOLS + DESKTOP_TOOLS + BRIEFING_TOOLS + KNOWLEDGE_TOOLS + IMAGE_TOOLS + SELF_EDIT_TOOLS  # Gemini-shaped; others are derived from this
 
 OPENAI_TOOLS = [
     {"type": "function", "function": {"name": t["name"], "description": t["description"], "parameters": t["parameters"]}}
@@ -618,6 +670,9 @@ class Brain:
         requested = downloads.match_download_request(user_text)
         if requested:
             return self._download_model_reply(requested)
+        reply = self._pc_control_reply(backend, user_text)
+        if reply is not None:
+            return reply
         if backend == "gemini":
             if not config.GEMINI_API_KEY:
                 raise RuntimeError("GEMINI_API_KEY is not set in .env")
@@ -644,6 +699,49 @@ class Brain:
                 raise RuntimeError("OPENAI_API_KEY is not set in .env")
             return self._ask_openai(user_text)
         raise RuntimeError(f"Unknown backend: {backend}")
+
+    def _pc_control_reply(self, backend: str, user_text: str) -> str | None:
+        """PC control that works on every brain (many local models have no
+        tools), handled before any model is asked. None if `user_text` isn't one."""
+        agent = screen_agent.agent
+        # The screen agent asked "should I send it?" — this is the answer.
+        if agent.pending_question is not None:
+            answer = screen_agent.match_answer(user_text)
+            if answer is not None:
+                agent.answer(answer)
+                return "Going ahead." if answer else "Okay, I won't."
+        # "change your code so that ...", "undo that change", "restart yourself"
+        reply = coder.agent.handle(user_text)
+        if reply is not None:
+            return reply
+        if agent.running and screen_agent.match_stop(user_text):
+            agent.stop()
+            return "Stopped."
+        # "take over and ...", "guide me to ...", "open chrome and search for cats"
+        request = screen_agent.match_request(user_text)
+        if request is not None:
+            task, mode = request
+            return self._start_screen_task(task, mode, backend)
+        # "scroll down", "next tab", "press ctrl+t", "type hello"
+        action = instant_commands.match(user_text)
+        if action is not None:
+            try:
+                return action()
+            except OSError as exc:
+                return f"Windows blocked that: {exc}"
+        # "open chrome": launched directly. Anything that isn't a findable
+        # app falls through to the brain.
+        app = system_control.match_open_request(user_text)
+        if app and system_control.find_app(app) is not None:
+            return system_control.open_app(app)
+        return None
+
+    @staticmethod
+    def _start_screen_task(task: str, mode: str, backend: str) -> str:
+        try:
+            return screen_agent.agent.start(task, mode, backend)
+        except screen_agent.AgentError as exc:
+            return str(exc)
 
     _SYSTEM_CONTROL_HANDLERS = {
         "open_app": system_control.open_app,
@@ -716,6 +814,11 @@ class Brain:
             handler = self._SYSTEM_CONTROL_HANDLERS.get(name)
             if handler is not None:
                 return handler(**args)
+            if name == "operate_computer":
+                return self._start_screen_task(args.get("task", ""), args.get("mode") or config.AGENT_MODE,
+                                               self.active_backend)
+            if name == "change_own_code":
+                return coder.agent.request(args.get("request", ""))
             handler = self._MEMORY_HANDLERS.get(name)
             if handler is not None:
                 if name == "wipe_memory":
@@ -890,6 +993,8 @@ class Brain:
         return cls._capabilities[model]
 
     def _ask_ollama(self, user_text: str, model: str) -> str:
+        # Models without tool use get CHAT_ONLY_PROMPT, so they don't "open"
+        # apps and websites in words only.
         capabilities = self._ollama_capabilities(model)
         use_tools = "tools" in capabilities
 

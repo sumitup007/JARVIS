@@ -11,3 +11,6 @@ psutil
 httpx
 python-dotenv
 pip-system-certs
+# screen agent: screenshots (ImageFont size= needs 10.1+) and Windows UI Automation
+pillow>=10.1
+comtypes
