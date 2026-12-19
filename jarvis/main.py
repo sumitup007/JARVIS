@@ -102,6 +102,7 @@ class JarvisApp:
         self.reminder_store.announce.connect(self._on_reminder_announce)
         self.dashboard.visibility_changed.connect(self._on_dashboard_visibility_changed)
         self.app.aboutToQuit.connect(self.brain.close)
+        self.app.aboutToQuit.connect(self.dashboard.shutdown)
 
         # Background downloads (models, image runtime): JARVIS stays usable
         # while they run; completions are delivered onto the main thread.

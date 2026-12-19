@@ -209,8 +209,8 @@ def speakable(text: str) -> str:
 
 
 def speak(text: str) -> None:
-    """Blocking text-to-speech: a natural neural voice (edge-tts), with the
-    offline Windows voice as fallback."""
+    """Blocking text-to-speech: a natural neural voice (edge-tts,
+    JARVIS_EDGE_TTS_VOICE), with the offline Windows SAPI5 voice as fallback."""
     text = speakable(text or "")
     if not text:
         return

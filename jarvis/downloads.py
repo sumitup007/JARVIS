@@ -202,9 +202,18 @@ def installed_models(max_age: float = 30.0) -> set[str] | None:
     return names
 
 
+def peek_installed_models() -> tuple[set[str] | None, float]:
+    """(names, age in seconds) from the cache — never touches the network,
+    so the dashboard's UI tick can call it. Age is infinite if never fetched
+    or invalidated."""
+    stamp, names = _installed
+    return names, (time.time() - stamp) if stamp else float("inf")
+
+
 def invalidate_installed() -> None:
+    """Force a refresh on next use, keeping the last list visible meanwhile."""
     global _installed
-    _installed = (0.0, None)
+    _installed = (0.0, _installed[1])
 
 
 def canonical_model(name: str) -> str:
