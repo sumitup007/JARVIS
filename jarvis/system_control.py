@@ -21,8 +21,13 @@ achieve that is a bad trade.
 """
 
 import ctypes
+import json
 import os
+import re
 import shutil
+import subprocess
+import time
+import winreg
 from pathlib import Path
 
 import psutil
@@ -48,9 +53,10 @@ def _press_key(vk_code: int) -> None:
 
 # -- open_app ----------------------------------------------------------------
 
-# Spoken name -> ordered launch candidates. A candidate ending in ":" is a
-# Windows URI (os.startfile handles those); anything else is tried on PATH
-# first, then as a Start-Menu shortcut search term.
+# Spoken name -> ordered launch candidates. "@default-browser" is whatever
+# browser Windows opens links with; a candidate ending in ":" is a Windows URI
+# (os.startfile handles those); anything else is an executable name looked up
+# on PATH and in the App Paths registry, then a Start-menu search term.
 _APP_ALIASES: dict[str, list[str]] = {
     "notepad": ["notepad"],
     "calculator": ["calc"],
@@ -58,20 +64,77 @@ _APP_ALIASES: dict[str, list[str]] = {
     "explorer": ["explorer"],
     "files": ["explorer"],
     "file explorer": ["explorer"],
-    "browser": ["chrome", "msedge"],
-    "chrome": ["chrome"],
-    "google chrome": ["chrome"],
-    "edge": ["msedge"],
-    "microsoft edge": ["msedge"],
-    "spotify": ["spotify"],
+    "browser": ["@default-browser", "chrome", "msedge", "firefox"],
+    "web browser": ["@default-browser", "chrome", "msedge", "firefox"],
+    "internet": ["@default-browser", "chrome", "msedge", "firefox"],
+    "chrome": ["chrome", "Google Chrome"],
+    "google chrome": ["chrome", "Google Chrome"],
+    "google": ["chrome", "Google Chrome"],
+    "edge": ["msedge", "Microsoft Edge"],
+    "microsoft edge": ["msedge", "Microsoft Edge"],
+    "firefox": ["firefox", "Firefox"],
+    "mozilla firefox": ["firefox", "Firefox"],
+    "brave": ["brave", "Brave"],
+    "opera": ["opera", "Opera"],
+    "spotify": ["spotify", "Spotify"],
     "task manager": ["taskmgr"],
     "settings": ["ms-settings:"],
     "terminal": ["wt", "cmd"],
     "cmd": ["cmd"],
     "command prompt": ["cmd"],
+    "powershell": ["powershell"],
     "paint": ["mspaint"],
     "snipping tool": ["snippingtool", "ms-screenclip:"],
+    "vs code": ["code", "Visual Studio Code"],
+    "vscode": ["code", "Visual Studio Code"],
+    "visual studio code": ["code", "Visual Studio Code"],
+    "word": ["winword", "Word"],
+    "microsoft word": ["winword", "Word"],
+    "excel": ["excel", "Excel"],
+    "microsoft excel": ["excel", "Excel"],
+    "powerpoint": ["powerpnt", "PowerPoint"],
+    "outlook": ["outlook", "Outlook"],
+    "teams": ["ms-teams", "Teams"],
+    "store": ["ms-windows-store:"],
+    "microsoft store": ["ms-windows-store:"],
+    "camera": ["microsoft.windows.camera:"],
+    "mail": ["outlookmail:"],
+    "calendar": ["outlookcal:"],
 }
+
+_START_APPS_TTL = 300.0  # seconds; installing an app shows up within 5 minutes
+_start_apps: tuple[float, list[tuple[str, str]]] = (0.0, [])
+
+
+def _app_path_exe(name: str) -> str | None:
+    """Executable registered under App Paths — how Win+R finds chrome.exe,
+    msedge.exe, winword.exe, etc. even though they aren't on PATH."""
+    exe = name if name.lower().endswith(".exe") else f"{name}.exe"
+    for hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+        try:
+            with winreg.OpenKey(hive, rf"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\{exe}") as key:
+                path = os.path.expandvars(str(winreg.QueryValue(key, None)).strip().strip('"'))
+        except OSError:
+            continue
+        if path and os.path.isfile(path):
+            return path
+    return None
+
+
+def _default_browser_exe() -> str | None:
+    """The executable Windows opens https:// links with."""
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                            r"SOFTWARE\Microsoft\Windows\Shell\Associations"
+                            r"\UrlAssociations\https\UserChoice") as key:
+            prog_id = winreg.QueryValueEx(key, "ProgId")[0]
+        with winreg.OpenKey(winreg.HKEY_CLASSES_ROOT, rf"{prog_id}\shell\open\command") as key:
+            command = str(winreg.QueryValue(key, None))
+    except OSError:
+        return None
+    match = re.match(r'\s*"([^"]+)"|\s*(\S+)', command)
+    path = os.path.expandvars((match.group(1) or match.group(2))) if match else ""
+    return path if path.lower().endswith(".exe") and os.path.isfile(path) else None
 
 
 def _start_menu_dirs() -> list[Path]:
@@ -83,46 +146,137 @@ def _start_menu_dirs() -> list[Path]:
     return [d for d in dirs if d.is_dir()]
 
 
-def _find_start_menu_shortcut(name: str) -> Path | None:
-    """Find the best .lnk whose file name contains `name` (case-insensitive)."""
-    needle = name.lower()
-    matches: list[Path] = []
-    for root in _start_menu_dirs():
-        for lnk in root.rglob("*.lnk"):
-            stem = lnk.stem.lower()
-            if needle in stem and not stem.startswith("uninstall"):
-                matches.append(lnk)
-    if not matches:
+def _best_match(needle: str, names: list[str]) -> int | None:
+    """Index of the best name containing `needle` as whole words: an exact
+    match first, then the shortest (least-decorated) name."""
+    pattern = re.compile(rf"(?<![a-z0-9]){re.escape(needle.lower())}(?![a-z0-9])")
+    hits = [i for i, n in enumerate(names)
+            if pattern.search(n.lower()) and not n.lower().startswith("uninstall")]
+    if not hits:
         return None
-    # Prefer an exact name match, then the shortest (least-decorated) name.
-    matches.sort(key=lambda p: (p.stem.lower() != needle, len(p.stem)))
-    return matches[0]
+    return min(hits, key=lambda i: (names[i].lower() != needle.lower(), len(names[i])))
+
+
+def _find_start_menu_shortcut(name: str) -> Path | None:
+    shortcuts = [lnk for root in _start_menu_dirs() for lnk in root.rglob("*.lnk")]
+    best = _best_match(name, [lnk.stem for lnk in shortcuts])
+    return shortcuts[best] if best is not None else None
+
+
+def _installed_start_apps() -> list[tuple[str, str]]:
+    """(name, AppUserModelID) for every app in the Start menu, including
+    Microsoft Store apps that have no .lnk file. Cached: it takes ~1 s."""
+    global _start_apps
+    stamp, apps = _start_apps
+    if time.time() - stamp < _START_APPS_TTL:
+        return apps
+    try:
+        out = subprocess.run(
+            ["powershell", "-NoProfile", "-NonInteractive", "-Command",
+             "Get-StartApps | Select-Object Name, AppID | ConvertTo-Json -Compress"],
+            capture_output=True, text=True, timeout=15,
+            creationflags=subprocess.CREATE_NO_WINDOW,
+        ).stdout.strip()
+        data = json.loads(out) if out else []
+        if isinstance(data, dict):
+            data = [data]
+        apps = [(d["Name"], d["AppID"]) for d in data if d.get("Name") and d.get("AppID")]
+    except Exception:  # noqa: BLE001
+        apps = []
+    _start_apps = (time.time(), apps)
+    return apps
+
+
+def _find_start_app(name: str) -> tuple[str, str] | None:
+    apps = _installed_start_apps()
+    best = _best_match(name, [n for n, _ in apps])
+    return apps[best] if best is not None else None
+
+
+def find_app(name: str) -> tuple[str, list[str] | str] | None:
+    """Work out how to launch `name` without launching it.
+
+    Returns (display name, target): target is an argv list for Popen, or a
+    string for os.startfile (URIs and .lnk shortcuts). None if not found.
+    """
+    raw = (name or "").strip()
+    if not raw:
+        return None
+    candidates = _APP_ALIASES.get(raw.lower(), [raw])
+    for candidate in candidates:
+        if candidate == "@default-browser":
+            exe = _default_browser_exe()
+            if exe:
+                return Path(exe).stem.replace("msedge", "Edge").title(), [exe]
+            continue
+        if candidate.endswith(":"):  # Windows settings/app URI
+            return raw, candidate
+        # App Paths first: it names the real .exe, where PATH can hold a
+        # console wrapper (VS Code's bin\code.cmd flashes a terminal).
+        exe = _app_path_exe(candidate) or shutil.which(candidate)
+        if exe:
+            return raw, [exe]
+    for term in dict.fromkeys([raw] + [c for c in candidates if not c.startswith("@")]):
+        shortcut = _find_start_menu_shortcut(term)
+        if shortcut is not None:
+            return shortcut.stem, str(shortcut)
+        app = _find_start_app(term)
+        if app is not None:
+            app_name, app_id = app
+            return app_name, ["explorer.exe", f"shell:AppsFolder\\{app_id}"]
+    return None
+
+
+def _launch(target: list[str] | str) -> None:
+    if isinstance(target, str):
+        os.startfile(target)
+    else:
+        # Detached, so closing JARVIS doesn't take the app down with it.
+        subprocess.Popen(target, close_fds=True,
+                         creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP)
 
 
 def open_app(name: str) -> str:
     raw = (name or "").strip()
     if not raw:
         return "I need an app name to open."
-    candidates = _APP_ALIASES.get(raw.lower(), [raw])
     try:
-        for candidate in candidates:
-            if candidate.endswith(":"):  # Windows settings/app URI
-                os.startfile(candidate)
-                return f"Opening {raw}."
-            exe = shutil.which(candidate)
-            if exe:
-                os.startfile(exe)
-                return f"Opening {raw}."
-        for term in dict.fromkeys([raw] + candidates):  # de-duped, order kept
-            shortcut = _find_start_menu_shortcut(term)
-            if shortcut is not None:
-                os.startfile(str(shortcut))
-                return f"Opening {shortcut.stem}."
+        found = find_app(raw)
+        if found is None:
+            return f"I couldn't find {raw} on this PC."
+        label, target = found
+        _launch(target)
+        return f"Opening {label}."
     except OSError as exc:
         return f"I found {raw} but couldn't launch it: {exc}"
     except Exception as exc:  # noqa: BLE001
         return f"Something went wrong opening {raw}: {exc}"
-    return f"I couldn't find {raw} on this PC."
+
+
+# "open chrome", "jarvis, launch spotify please", "can you open the browser".
+# Deliberately narrow: one app, no websites/files ("open youtube.com" and
+# "open chrome and search for cats" go to the brain, which has browser tools).
+_OPEN_RE = re.compile(
+    r"^\s*(?:(?:hey\s+|ok\s+|okay\s+)?jarvis[,\s]+)?"
+    r"(?:please\s+|can you\s+|could you\s+|would you\s+|will you\s+)?"
+    r"(?:open|launch|fire up|boot up)\s+(?:up\s+)?(?:the\s+|my\s+|a\s+|an\s+)?"
+    r"(?P<app>[a-z0-9][a-z0-9 +&'\-]*?)"
+    r"(?:\s+(?:app|application|program))?(?:\s+for me)?(?:,?\s+please)?[\s.!?]*$",
+    re.IGNORECASE,
+)
+_NOT_APPS = {"dashboard", "system performance", "performance dashboard", "notes", "my notes",
+             "reminders", "memory", "it", "that", "this", "them", "door", "window"}
+
+
+def match_open_request(text: str) -> str | None:
+    """App name if `text` is just a request to open one app, else None."""
+    match = _OPEN_RE.match(text or "")
+    if not match:
+        return None
+    app = match.group("app").strip()
+    if app.lower() in _NOT_APPS or re.search(r"\b(?:and|then|to|with|in|on|at)\b", app, re.I):
+        return None
+    return app
 
 
 # -- close_app ---------------------------------------------------------------

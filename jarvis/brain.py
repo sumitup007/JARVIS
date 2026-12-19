@@ -547,6 +547,12 @@ class Brain:
         requested = downloads.match_download_request(user_text)
         if requested:
             return self._download_model_reply(requested)
+        # "open chrome" — launched directly on every brain: local models have
+        # no tool use, and even cloud ones are slower and less reliable at it.
+        # Anything that isn't a findable app falls through to the brain.
+        app = system_control.match_open_request(user_text)
+        if app and system_control.find_app(app) is not None:
+            return system_control.open_app(app)
         if backend == "gemini":
             if not config.GEMINI_API_KEY:
                 raise RuntimeError("GEMINI_API_KEY is not set in .env")
@@ -760,7 +766,17 @@ class Brain:
         return cls._thinking_capable[model]
 
     def _ask_ollama(self, user_text: str, model: str) -> str:
-        messages = [{"role": "system", "content": self._system_prompt()}]
+        # Local models get no tools here, so without this they "open" apps
+        # and websites in words only. Plain "open <app>" requests never reach
+        # this point: _call_backend launches those directly.
+        no_tools = (
+            "\n\nIMPORTANT: on this local brain you have NO tools — you cannot open apps or "
+            "websites, click, search the web, set reminders, or control the PC yourself. Never "
+            "claim you did. If asked to, say you can't do that from the local brain, and suggest "
+            "saying just 'open' plus the app name (for example 'open chrome'), which JARVIS "
+            "handles directly, or switching to a cloud brain on the dashboard."
+        )
+        messages = [{"role": "system", "content": self._system_prompt() + no_tools}]
         messages.extend(
             {"role": t["role"], "content": t["text"]} for t in self._plain_history
         )
