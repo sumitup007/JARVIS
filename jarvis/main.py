@@ -171,7 +171,7 @@ class JarvisApp:
             return
         self._speak_announcement(text)
 
-    # -- Model loading ("I am ready for you sir") -------------------------------
+    # -- Model loading ("I am ready for you, SUMITUP") ---------------------------
 
     def _load_model(self, backend: str) -> None:
         """Load `backend`'s model in the background, then announce readiness."""

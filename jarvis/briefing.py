@@ -95,10 +95,10 @@ def get_system_report() -> str:
 
 def _greeting(hour: int) -> str:
     if hour < 12:
-        return "Good morning, sir."
+        return f"Good morning, {config.USER_NAME}."
     if hour < 17:
-        return "Good afternoon, sir."
-    return "Good evening, sir."
+        return f"Good afternoon, {config.USER_NAME}."
+    return f"Good evening, {config.USER_NAME}."
 
 
 def _weather_sentence() -> str:

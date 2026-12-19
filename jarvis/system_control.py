@@ -27,6 +27,8 @@ from pathlib import Path
 
 import psutil
 
+from . import config
+
 # -- virtual-key codes ------------------------------------------------------
 
 VK_VOLUME_MUTE = 0xAD
@@ -360,6 +362,6 @@ def lock_screen() -> str:
     try:
         if not ctypes.windll.user32.LockWorkStation():
             return "Windows refused to lock the workstation."
-        return "Locking your screen. See you soon, sir."
+        return f"Locking your screen. See you soon, {config.USER_NAME}."
     except Exception as exc:  # noqa: BLE001
         return f"I couldn't lock the screen: {exc}"

@@ -80,9 +80,15 @@ OPENAI_IMAGE_MODEL = os.getenv("JARVIS_OPENAI_IMAGE_MODEL", "gpt-image-1")
 # dashboard: "ollama", "gemini", "claude", or "openai".
 DEFAULT_BACKEND = os.getenv("JARVIS_DEFAULT_BACKEND", "ollama").strip().lower()
 
+# What JARVIS calls you. USER_NAME is how it's written (replies, dashboard);
+# USER_NAME_SPOKEN is how the voice says it — an all-caps name would
+# otherwise be spelled out letter by letter.
+USER_NAME = os.getenv("JARVIS_USER_NAME", "SUMITUP").strip() or "SUMITUP"
+USER_NAME_SPOKEN = os.getenv("JARVIS_USER_NAME_SPOKEN", "Sumit up").strip() or USER_NAME
+
 # Spoken once a brain's model has finished loading (at startup and whenever
 # you switch brains on the dashboard).
-READY_PHRASE = os.getenv("JARVIS_READY_PHRASE", "I am ready for you sir")
+READY_PHRASE = os.getenv("JARVIS_READY_PHRASE", f"I am ready for you, {USER_NAME}")
 
 # Speak replies to commands typed in the dashboard (voice turns always speak).
 SPEAK_TYPED_REPLIES = os.getenv("JARVIS_SPEAK_TYPED_REPLIES", "true").strip().lower() in ("1", "true", "yes", "on")

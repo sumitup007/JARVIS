@@ -9,6 +9,7 @@ import ctypes
 import json
 import os
 import queue
+import re
 import tempfile
 import time
 
@@ -84,10 +85,17 @@ async def _speak_edge_async(text: str) -> None:
             pass
 
 
+def _say_user_name(text: str) -> str:
+    """Swap the written user name for its spoken form ("SUMITUP" -> "Sumit up")."""
+    name = re.escape(config.USER_NAME)
+    return re.sub(rf"\b{name}\b", config.USER_NAME_SPOKEN, text, flags=re.IGNORECASE)
+
+
 def speak(text: str) -> None:
-    """Blocking text-to-speech: French-accented edge-tts voice, SAPI5 as offline fallback."""
+    """Blocking text-to-speech: edge-tts neural voice (JARVIS_EDGE_TTS_VOICE), SAPI5 as offline fallback."""
     if not text:
         return
+    text = _say_user_name(text)
     try:
         asyncio.run(_speak_edge_async(text))
     except Exception as exc:  # noqa: BLE001
