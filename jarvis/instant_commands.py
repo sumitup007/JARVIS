@@ -69,6 +69,10 @@ _CLICK_RE = re.compile(_PREFIX + r"(?P<kind>double[\s-]?click|right[\s-]?click|l
 # "type hello world" — but not "type of cheese..." questions.
 _TYPE_RE = re.compile(_PREFIX + r"type\s+(?!of\b|is\b|are\b)(?:out\s+|in\s+)?(?P<text>.+?)\s*$",
                       re.IGNORECASE)
+# "type a message to Sam on WhatsApp saying hi" is a task, not text to type.
+_TYPE_TASK_RE = re.compile(r"\b(?:message|email|e-mail|text|reply|tweet|post|note)\b.*\b(?:to|on|in|for)\b",
+                           re.IGNORECASE)
+MAX_TYPED_WORDS = 15
 
 
 def match(text: str):
@@ -102,7 +106,7 @@ def match(text: str):
     m = _TYPE_RE.match(text)
     if m:
         typed = m.group("text").strip().strip('"“”')
-        if typed:
+        if typed and len(typed.split()) <= MAX_TYPED_WORDS and not _TYPE_TASK_RE.search(typed):
             return lambda: _type(typed)
     return None
 
@@ -125,11 +129,7 @@ def _scroll(dx: int, dy: int, reply: str) -> str:
     x, y = pc_input.cursor_pos()
     if pc_input.is_own_window(pc_input.window_at(x, y)):
         # The pointer is over JARVIS: scroll the middle of the working window.
-        hwnd = _target()
-        rect = pc_input.wt.RECT()
-        if hwnd and pc_input.user32.GetWindowRect(hwnd, pc_input.ctypes.byref(rect)):
-            x, y = (rect.left + rect.right) // 2, (rect.top + rect.bottom) // 2
-        pc_input.scroll(x, y, dx, dy)
+        pc_input.scroll(*pc_input.window_center(_target()), dx, dy)
     else:
         pc_input.scroll(None, None, dx, dy)
     return reply

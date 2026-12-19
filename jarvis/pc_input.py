@@ -342,9 +342,13 @@ def window_process_name(hwnd: int) -> str:
         return ""
 
 
+def root_window(hwnd: int) -> int:
+    """The top-level window that `hwnd` belongs to."""
+    return (user32.GetAncestor(wt.HWND(hwnd), 2) or hwnd) if hwnd else 0  # GA_ROOT
+
+
 def is_own_window(hwnd: int) -> bool:
-    root = user32.GetAncestor(wt.HWND(hwnd), 2)  # GA_ROOT
-    return _window_pid(root or hwnd) == kernel32.GetCurrentProcessId()
+    return _window_pid(root_window(hwnd)) == kernel32.GetCurrentProcessId()
 
 
 def window_at(x: int, y: int) -> int:
@@ -361,28 +365,44 @@ def _is_cloaked(hwnd: int) -> bool:
     return bool(cloaked.value)
 
 
-def target_window() -> int:
-    """The window the user is working in: the top-most visible app window that
-    isn't one of JARVIS's own (the dashboard or the orb may hold focus when a
-    command was typed)."""
-    fg = user32.GetForegroundWindow()
-    if fg and not is_own_window(fg) and window_title(fg):
-        return fg
-    found = []
+def top_windows() -> list[int]:
+    """Visible app windows of other processes (not minimized, not tool
+    windows), top of the z-order first."""
+    found: list[int] = []
     own_pid = kernel32.GetCurrentProcessId()
 
     @ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
     def visit(hwnd, _lparam):
-        if (user32.IsWindowVisible(hwnd) and not user32.IsIconic(hwnd)
+        if (hwnd and user32.IsWindowVisible(hwnd) and not user32.IsIconic(hwnd)
                 and not (user32.GetWindowLongW(hwnd, -20) & 0x80)  # WS_EX_TOOLWINDOW
                 and _window_pid(hwnd) != own_pid and window_title(hwnd)
                 and not _is_cloaked(hwnd)):
             found.append(hwnd)
-            return False
         return True
 
-    user32.EnumWindows(visit, 0)  # z-order, top first
-    return found[0] if found else 0
+    user32.EnumWindows(visit, 0)
+    return found
+
+
+def target_window() -> int:
+    """The window the user is working in: the foreground window, or the
+    top-most app window when JARVIS's own dashboard or orb has the focus."""
+    fg = user32.GetForegroundWindow()
+    if fg and not is_own_window(fg) and window_title(fg):
+        return fg
+    windows = top_windows()
+    return windows[0] if windows else 0
+
+
+def window_center(hwnd: int) -> tuple[int, int]:
+    """Centre of `hwnd` on the screen (the primary screen's centre if unknown)."""
+    rect = wt.RECT()
+    w, h = screen_size()
+    if hwnd and user32.GetWindowRect(wt.HWND(hwnd), ctypes.byref(rect)):
+        x = min(max((rect.left + rect.right) // 2, 0), w - 1)
+        y = min(max((rect.top + rect.bottom) // 2, 0), h - 1)
+        return x, y
+    return w // 2, h // 2
 
 
 def focus_window(hwnd: int) -> bool:

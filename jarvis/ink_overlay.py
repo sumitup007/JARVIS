@@ -2,8 +2,13 @@
 
 Draws on top of everything without taking clicks or focus: a banner while
 JARVIS controls the screen, a ripple where it clicks, and guide mode's
-pointers, circles, arrows and highlights. The window is excluded from screen
-capture (WDA_EXCLUDEFROMCAPTURE), so the vision model never sees the ink.
+pointers, circles, arrows and highlights. Clicks, Windows' hit-testing and
+UI Automation all pass straight through it to the app underneath.
+
+The vision model must not see the ink. Windows can't exclude a per-pixel
+translucent window from capture (SetWindowDisplayAffinity fails for them on
+Windows 10), so the agent calls hide_for_capture() / restore_after_capture()
+around each screenshot instead.
 
 Shapes arrive in physical screen pixels from the agent's thread via the
 draw_requested signal (queued onto the Qt main thread).
@@ -11,6 +16,7 @@ draw_requested signal (queued onto the Qt main thread).
 
 import ctypes
 import math
+import threading
 import time
 
 from PyQt6.QtCore import QPointF, QRectF, Qt, QTimer, pyqtSignal
@@ -28,6 +34,8 @@ GUIDE = QColor(255, 196, 0)
 class InkOverlay(QWidget):
     draw_requested = pyqtSignal(list)
     banner_requested = pyqtSignal(str)
+    _capture_hide = pyqtSignal(object)  # threading.Event, set once hidden
+    _capture_show = pyqtSignal()
 
     def __init__(self) -> None:
         super().__init__()
@@ -42,12 +50,44 @@ class InkOverlay(QWidget):
         self._shapes: list[tuple[dict, float, float]] = []  # (shape, born, expires)
         self._banner = ""
         self._excluded = False
+        self._exclusion_tried = False
+        self._showing = False             # read from the agent thread; a bool is atomic
+        self._hidden_for_capture = False
         self.draw_requested.connect(self._on_draw)
         self.banner_requested.connect(self._on_banner)
+        self._capture_hide.connect(self._on_capture_hide)
+        self._capture_show.connect(self._on_capture_show)
         self._timer = QTimer(self)
         self._timer.timeout.connect(self._tick)
 
+    # -- any thread except the GUI thread ----------------------------------------
+
+    def hide_for_capture(self, timeout: float = 0.5) -> None:
+        """Get the ink off the screen before a screenshot; returns once it's gone."""
+        if self._excluded or not self._showing:
+            return
+        done = threading.Event()
+        self._capture_hide.emit(done)
+        done.wait(timeout)
+
+    def restore_after_capture(self) -> None:
+        if self._hidden_for_capture:
+            self._capture_show.emit()
+
     # -- slots (main thread) ---------------------------------------------------
+
+    def _on_capture_hide(self, done) -> None:
+        if self.isVisible():
+            self._hidden_for_capture = True
+            self.hide()
+            QTimer.singleShot(80, done.set)  # a couple of frames for the desktop to redraw
+        else:
+            done.set()
+
+    def _on_capture_show(self) -> None:
+        if self._hidden_for_capture:
+            self._hidden_for_capture = False
+            self._refresh()
 
     def _on_draw(self, shapes: list) -> None:
         now = time.monotonic()
@@ -65,21 +105,29 @@ class InkOverlay(QWidget):
 
     def _refresh(self) -> None:
         if self._shapes or self._banner:
+            if self._hidden_for_capture:
+                self.update()  # stays hidden until the screenshot is done
+                return
             if not self.isVisible():
                 screen = QApplication.primaryScreen()
                 self.setGeometry(screen.geometry())
                 self.show()
                 self._exclude_from_capture()
+            self._showing = True
             if not self._timer.isActive():
                 self._timer.start(33)
         else:
+            self._showing = False
             self._timer.stop()
             self.hide()
         self.update()
 
     def _exclude_from_capture(self) -> None:
-        if self._excluded:
+        """Works where Windows supports it for translucent windows (not on
+        Windows 10); otherwise hide_for_capture() does the job."""
+        if self._exclusion_tried:
             return
+        self._exclusion_tried = True
         try:
             self._excluded = bool(ctypes.windll.user32.SetWindowDisplayAffinity(
                 int(self.winId()), WDA_EXCLUDEFROMCAPTURE))

@@ -7,7 +7,11 @@
 # Big downloads are NOT done here: JARVIS itself fetches the local image
 # runtime (CUDA PyTorch + SDXL-Turbo, ~10 GB) and any missing Ollama model in
 # the background after it starts, with progress bars on the dashboard.
-param([switch]$Setup)
+#
+# JARVIS can change its own code ("change your code so that ..."). This script
+# restarts it to load a change, and undoes the change if JARVIS then crashes
+# on startup. Pass -Undo to undo JARVIS's latest code change before starting.
+param([switch]$Setup, [switch]$Undo)
 
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
@@ -28,17 +32,21 @@ if (-not (Test-Path $venvPython)) {
 }
 New-Item -ItemType Directory -Force -Path $stampDir | Out-Null
 
-# 2. Python dependencies (re-installed whenever requirements.txt changes)
-$reqHash = (Get-FileHash requirements.txt -Algorithm SHA256).Hash
-$reqStamp = Join-Path $stampDir "requirements.sha256"
-$oldHash = if (Test-Path $reqStamp) { (Get-Content $reqStamp -Raw).Trim() } else { "" }
-if ($Setup -or $oldHash -ne $reqHash) {
-    Write-Step "Installing Python dependencies..."
-    & $venvPython -m pip install --upgrade pip --quiet
-    & $venvPython -m pip install -r requirements.txt
-    if ($LASTEXITCODE -ne 0) { throw "pip install failed." }
-    Set-Content -Path $reqStamp -Value $reqHash -Encoding ascii
+# 2. Python dependencies (re-installed whenever requirements.txt changes;
+#    checked again on every restart, since a code change can add one)
+function Install-Requirements([switch]$Force) {
+    $reqHash = (Get-FileHash requirements.txt -Algorithm SHA256).Hash
+    $reqStamp = Join-Path $stampDir "requirements.sha256"
+    $oldHash = if (Test-Path $reqStamp) { (Get-Content $reqStamp -Raw).Trim() } else { "" }
+    if ($Force -or $oldHash -ne $reqHash) {
+        Write-Step "Installing Python dependencies..."
+        & $venvPython -m pip install --upgrade pip --quiet
+        & $venvPython -m pip install -r requirements.txt
+        if ($LASTEXITCODE -ne 0) { throw "pip install failed." }
+        Set-Content -Path $reqStamp -Value $reqHash -Encoding ascii
+    }
 }
+Install-Requirements -Force:$Setup
 
 # 3. Playwright Chromium (browser control)
 $pwStamp = Join-Path $stampDir "playwright"
@@ -71,7 +79,7 @@ if (-not (Test-Path ".env") -and (Test-Path ".env.example")) {
 # 6. Ollama (local brain) — start the server if installed but not running
 if (Get-Command ollama -ErrorAction SilentlyContinue) {
     $ollamaUp = $true
-    try { Invoke-WebRequest -Uri "http://localhost:11434/api/tags" -UseBasicParsing -TimeoutSec 2 | Out-Null }
+    try { Invoke-WebRequest -Uri "http://127.0.0.1:11434/api/tags" -UseBasicParsing -TimeoutSec 2 | Out-Null }
     catch { $ollamaUp = $false }
     if (-not $ollamaUp) {
         Write-Step "Starting Ollama..."
@@ -81,7 +89,32 @@ if (Get-Command ollama -ErrorAction SilentlyContinue) {
     Write-Step "Ollama not found - local models will be unavailable (cloud brains still work)."
 }
 
-# 7. Launch
+# 7. Launch. JARVIS exits with code 75 (and leaves restart.flag) to be started
+#    again after changing its own code. If it crashes before a new code change
+#    has proven itself, jarvis\self_edit.py undoes that change and JARVIS
+#    starts again with the old code. (self_edit.py runs with -I so nothing in
+#    the jarvis folder can shadow the modules it uses.)
+$env:JARVIS_LAUNCHER = "1"
+$selfEdit = Join-Path $root "jarvis\self_edit.py"
+$restartFlag = Join-Path $root "jarvis_data\self_edit\restart.flag"
+if ($Undo) { & $venvPython -I $selfEdit undo }
 Write-Step "Starting JARVIS..."
-& $venvPython -m jarvis.main
-exit $LASTEXITCODE
+while ($true) {
+    Remove-Item $restartFlag -ErrorAction SilentlyContinue
+    & $venvPython -I $selfEdit launching
+    & $venvPython -m jarvis.main
+    $code = $LASTEXITCODE
+    if ($code -eq 75 -or (Test-Path $restartFlag)) {
+        Write-Step "Restarting JARVIS..."
+        Install-Requirements
+        continue
+    }
+    if ($code -ne 0) {
+        & $venvPython -I $selfEdit recover
+        if ($LASTEXITCODE -eq 0) {
+            Write-Step "Starting JARVIS again with its previous code..."
+            continue
+        }
+    }
+    exit $code
+}

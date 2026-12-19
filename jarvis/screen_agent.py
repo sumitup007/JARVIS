@@ -36,10 +36,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
+import comtypes
 import httpx
 from PIL import Image, ImageDraw, ImageFont, ImageGrab
 
 from . import config, downloads, ollama_vram, pc_input, system_control
+# Imported here, not in the agent thread: comtypes sets up COM for whichever
+# thread imports it first, and the agent thread needs its own setup.
+from .ui_elements import ElementReader
 
 MODES = ("drive", "background", "dry-run", "guide")
 MAX_COMMANDS_PER_STEP = 8
@@ -63,8 +67,10 @@ X Y are pixel coordinates in the screenshot. #N is a numbered element from the E
 
 Rules:
 - A reply covers the current screen only: give the few commands that make progress (at most \
-6), then stop. You get a new screenshot after they run. Reply done "..." only once the screen \
-shows the task is complete.
+6), then stop. You get a new screenshot after they run (sooner if the screen changes, e.g. \
+after open). Never use an element number from an earlier screenshot. Reply done "..." only \
+once the screen shows the task is complete.
+- Text too small to read? inspect zooms in for the next screenshot.
 - Typing goes wherever the keyboard focus is: click or focus the field first.
 - To open an app use open "Name"; to visit a website use open "https://..." (default browser). \
 In a browser, ctrl+l focuses the address bar.
@@ -83,7 +89,9 @@ click X Y [left|right|middle] [xN]   or   click #N [right]
 double X Y   or   double #N
 move X Y
 drag X1 Y1 X2 Y2
-scroll X Y DX DY        (wheel notches: DY>0 scrolls down, DY<0 up; DX>0 right)
+scroll down [N]         (also up, left, right; N wheel notches, default 5)
+scroll X Y DX DY        (scroll at a point: DY>0 down, DY<0 up; DX>0 right)
+inspect X Y W H   or   inspect #N   (zoom: the next screenshot shows just that area, enlarged)
 type "text"             (types into the focused field; \\n presses Enter)
 type #N "text"          (replaces the text in field #N)
 press KEY[+KEY]         (e.g. press enter, press ctrl+l, press alt+tab, press win)
@@ -102,6 +110,7 @@ BACKGROUND_COMMANDS = """Commands (background mode — the mouse and global keyb
 press #N                (activates control #N: button, link, tab, checkbox, menu item)
 type #N "text"          (replaces the text in field #N)
 focus #N
+inspect X Y W H   or   inspect #N   (zoom: the next screenshot shows just that area, enlarged)
 wait MS                 (at most 5000)
 open "App name" | open "https://..." | open "Downloads"
 note "a fact to remember for later steps"
@@ -112,9 +121,10 @@ fail "why it can't be done\""""
 
 GUIDE_COMMANDS = """Commands (guide mode — you never act; you show the user what to do):
 point X Y "label"   or   point #N "label"     (an arrow pointer with a caption)
-circle X Y R
-arrow X1 Y1 X2 Y2
-highlight X Y W H
+circle X Y R        or   circle #N
+arrow X1 Y1 X2 Y2   or   arrow #N
+highlight X Y W H   or   highlight #N
+inspect X Y W H     or   inspect #N   (zoom: the next screenshot shows just that area, enlarged)
 clear
 say "the instruction, e.g. Click the blue Compose button"
 note "a fact to remember for later steps"
@@ -171,6 +181,8 @@ class _Task:
     approved: bool = False     # a confirmation was granted for this step
     outcome: str = ""
     planned: list[str] = field(default_factory=list)  # dry-run
+    zoom: tuple[int, int, int, int] | None = None  # inspect: region for the next screenshot
+    end_step: bool = False     # the screen changed: look again before the next command
 
 
 # -- parsing -------------------------------------------------------------------------
@@ -214,7 +226,7 @@ def parse_reply(text: str) -> list[Command]:
 
 
 _VERBS = {"click", "double", "move", "drag", "scroll", "type", "press", "focus", "hold",
-          "release", "wait", "open", "note", "say", "confirm", "done", "fail",
+          "release", "wait", "open", "note", "say", "confirm", "done", "fail", "inspect",
           "point", "circle", "arrow", "highlight", "clear"}
 
 # -- models ----------------------------------------------------------------------------
@@ -261,7 +273,10 @@ def pick_model(active_backend: str) -> tuple[str, str]:
         model = active_backend.split("/", 1)[1]
         if "vision" in _ollama_caps(model):
             return "ollama", model
-    installed = downloads.installed_models(max_age=0) or set()
+    installed = downloads.installed_models(max_age=0)
+    if installed is None:
+        raise AgentError("I can't reach Ollama, so no local model can look at the screen. Start "
+                         "Ollama, or switch to a cloud brain on the dashboard.")
     for name in config.AGENT_LOCAL_VISION_MODELS:
         if downloads.canonical_model(name) in installed and "vision" in _ollama_caps(name):
             return "ollama", name
@@ -326,10 +341,10 @@ def _raise_for(response: httpx.Response, provider: str) -> None:
     if response.status_code < 400:
         return
     try:
-        detail = response.json()
-        detail = (detail.get("error") or {}).get("message") if isinstance(detail.get("error"), dict) \
-            else detail.get("error") or detail
-    except ValueError:
+        body = response.json()
+        error = body.get("error", body) if isinstance(body, dict) else body
+        detail = error.get("message", error) if isinstance(error, dict) else error
+    except Exception:  # noqa: BLE001 — not JSON
         detail = response.text
     raise RuntimeError(f"{provider} returned HTTP {response.status_code}: {str(detail)[:200]}")
 
@@ -347,13 +362,17 @@ class ScreenAgent:
         self._question: str | None = None
         self._answer: bool | None = None
         self._answered = threading.Event()
+        self._reader: ElementReader | None = None  # lives on the agent thread
         self._guard = pc_input.InputGuard(on_kill=lambda: self.stop("you pressed Escape twice"))
+        # (hide, show) callables main.py sets so the ink overlay is out of the
+        # way while the screen is captured; both are safe from any thread.
+        self.capture_hooks: tuple[Callable[[], None], Callable[[], None]] | None = None
 
     # -- public API ----------------------------------------------------------------
 
     def add_listener(self, fn: Callable[[str, dict], None]) -> None:
-        """fn(kind, payload), called on the agent thread. kinds: started, say,
-        ask, paused, step, ink, done, failed, stopped."""
+        """fn(kind, payload), called on the agent thread. kinds: started, step,
+        say, ask, paused, resumed, ink, done, failed, stopped."""
         self._listeners.append(fn)
 
     @property
@@ -381,7 +400,7 @@ class ScreenAgent:
             self._task = _Task(task, mode, provider, model)
             self._cancel.clear()
         threading.Thread(target=self._run, daemon=True, name="screen-agent").start()
-        where = "" if provider in CLOUD else f" using {model}"
+        where = "" if provider in CLOUD else f" using {model.split(':')[0]}"
         return {
             "drive": f"On it{where}. Press Escape twice or say stop to stop me.",
             "background": f"On it, in the background{where}. Say stop to stop me.",
@@ -420,14 +439,15 @@ class ScreenAgent:
                 print(f"[ScreenAgent] listener error: {exc}")
 
     def _run(self) -> None:
-        import comtypes
-
-        from .ui_elements import ElementReader
-
         task = self._task
-        comtypes.CoInitializeEx(comtypes.COINIT_MULTITHREADED)
         kind, message = "failed", ""
         try:
+            try:
+                # UI Automation prefers a free-threaded (MTA) thread; if this
+                # thread already has COM as an STA, that works too.
+                comtypes.CoInitializeEx(comtypes.COINIT_MULTITHREADED)
+            except OSError:
+                pass
             pc_input.ensure_dpi_aware()
             if task.mode != "dry-run":
                 self._guard.start()
@@ -450,10 +470,11 @@ class ScreenAgent:
             pc_input.release_all()
             self._guard.stop()
             self._question = None
+            if self._reader is not None:
+                self._reader.elements = []  # drop COM pointers on this thread
             self._reader = None
             with self._lock:
                 self._task = None
-            comtypes.CoUninitialize()
         print(f"[ScreenAgent] {kind}: {message}")
         self._emit("ink", shapes=[{"type": "clear"}])
         self._emit(kind, text=message or ("Done." if kind == "done" else "I couldn't finish that."))
@@ -482,11 +503,18 @@ class ScreenAgent:
                 if task.mode == "drive" and self._guard.user_active_within(0.8):
                     task.history.append("(paused: the user used the mouse/keyboard; re-checking the screen)")
                     break
+                foreground = pc_input.user32.GetForegroundWindow()
                 result = self._execute(task, cmd, shot)
                 task.history.append(f"{cmd.raw} -> {result}")
                 task.history = task.history[-HISTORY_LINES:]
                 if task.state in ("done", "failed"):
                     raise _Stop()
+                # The rest of this reply was planned for a screen that is gone
+                # (or a command went wrong): look again before acting further.
+                if (task.end_step or result.startswith(("error", "failed", "refused"))
+                        or pc_input.user32.GetForegroundWindow() != foreground):
+                    task.end_step = False
+                    break
             if task.mode == "dry-run":
                 plan = "; ".join(task.planned) or "nothing"
                 task.state, task.outcome = "done", f"Dry run — first I would: {plan}."
@@ -510,7 +538,7 @@ class ScreenAgent:
         if not self._guard.user_active_within(0.8):
             return
         task.state = "paused"
-        self._emit("paused", text="Paused while you use the mouse. I'll carry on when you stop.")
+        self._emit("paused", mode=task.mode)
         started = time.monotonic()
         while self._guard.user_active_within(IDLE_BEFORE_RESUME_SEC):
             if time.monotonic() - started > TAKEOVER_TIMEOUT_SEC:
@@ -518,6 +546,7 @@ class ScreenAgent:
                 raise _Stop()
             self._sleep(0.25)
         task.state = "running"
+        self._emit("resumed", mode=task.mode)
 
     def _wait_for_user_click(self, task: _Task) -> None:
         start = time.monotonic()
@@ -534,31 +563,50 @@ class ScreenAgent:
         screen_w, screen_h = pc_input.screen_size()
         hwnd = pc_input.target_window()
         elements = self._reader.read(hwnd, screen_w, screen_h)
-        image = ImageGrab.grab()  # primary monitor, physical pixels
+        hide, show = self.capture_hooks or (None, None)
+        if hide is not None:
+            hide()  # JARVIS's own ink and banner stay out of the screenshot
+        try:
+            image = ImageGrab.grab()  # primary monitor, physical pixels
+        finally:
+            if show is not None:
+                show()
+        zoom, task.zoom = task.zoom, None
+        origin = (0, 0)
+        if zoom:
+            image = image.crop(zoom)
+            origin = zoom[:2]
+            elements = [e for e in elements if e.left >= zoom[0] and e.top >= zoom[1]
+                        and e.right <= zoom[2] and e.bottom <= zoom[3]]
         width = config.AGENT_IMAGE_WIDTH if task.provider in CLOUD else config.AGENT_LOCAL_IMAGE_WIDTH
-        scale = min(1.0, width / image.width)
-        if scale < 1.0:
-            image = image.resize((round(image.width * scale), round(image.height * scale)), Image.LANCZOS)
+        # The whole screen is shrunk to `width`; a zoomed area is enlarged (up
+        # to 3x) so small text becomes readable.
+        scale = min(3.0 if zoom else 1.0, width / image.width)
+        if scale != 1.0:
+            image = image.resize((max(1, round(image.width * scale)), max(1, round(image.height * scale))),
+                                 Image.LANCZOS)
         image = image.convert("RGB")
-        self._annotate(image, elements, scale)
+        self._annotate(image, elements, scale, origin)
         buf = io.BytesIO()
-        image.save(buf, "JPEG", quality=75)
-        return {"hwnd": hwnd, "elements": elements, "scale": scale, "jpeg": buf.getvalue(),
-                "size": image.size, "screen": (screen_w, screen_h),
+        image.save(buf, "JPEG", quality=80 if zoom else 75)
+        return {"hwnd": hwnd, "elements": elements, "scale": scale, "origin": origin, "zoom": zoom,
+                "jpeg": buf.getvalue(), "size": image.size, "screen": (screen_w, screen_h),
                 "title": pc_input.window_title(hwnd) if hwnd else "",
                 "process": pc_input.window_process_name(hwnd) if hwnd else ""}
 
     @staticmethod
-    def _annotate(image: Image.Image, elements, scale: float) -> None:
+    def _annotate(image: Image.Image, elements, scale: float, origin: tuple[int, int]) -> None:
         draw = ImageDraw.Draw(image)
         try:
             font = ImageFont.load_default(size=12)
         except TypeError:
             font = ImageFont.load_default()
         palette = ["#ff2d55", "#0a84ff", "#30d158", "#ff9f0a", "#bf5af2", "#64d2ff"]
+        ox, oy = origin
         for el in elements:
             color = palette[el.number % len(palette)]
-            box = [el.left * scale, el.top * scale, el.right * scale, el.bottom * scale]
+            box = [(el.left - ox) * scale, (el.top - oy) * scale,
+                   (el.right - ox) * scale, (el.bottom - oy) * scale]
             draw.rectangle(box, outline=color, width=1)
             label = str(el.number)
             tw = draw.textlength(label, font=font)
@@ -570,16 +618,21 @@ class ScreenAgent:
         system = SYSTEM_PROMPT.format(commands=commands,
                                       mode_rules=GUIDE_RULES if task.mode == "guide" else "")
         w, h = shot["size"]
+        scale, (ox, oy) = shot["scale"], shot["origin"]
         lines = [f"TASK: {task.text}",
                  f"SCREENSHOT: {w}x{h} pixels. Coordinates you give are in this image.",
                  f"ACTIVE WINDOW: {shot['title'][:100]!r} ({shot['process'] or 'unknown'})"]
+        if shot["zoom"]:
+            left, top, right, bottom = shot["zoom"]
+            lines.append(f"ZOOMED IN on the screen area ({left},{top})-({right},{bottom}), enlarged "
+                         f"{scale:.1f}x. The next screenshot shows the whole screen again.")
         if shot["elements"]:
             lines.append("ELEMENTS:")
             for el in shot["elements"]:
                 cx, cy = el.center
                 flags = (" [password field]" if el.is_password else "") + (" [focused]" if el.has_focus else "")
-                lines.append(f"#{el.number} {el.kind} {el.name!r} at ({round(cx * shot['scale'])},"
-                             f"{round(cy * shot['scale'])}){flags}")
+                lines.append(f"#{el.number} {el.kind} {el.name!r} at ({round((cx - ox) * scale)},"
+                             f"{round((cy - oy) * scale)}){flags}")
         else:
             lines.append("ELEMENTS: none readable in this window — use coordinates.")
         if task.notes:
@@ -615,8 +668,9 @@ class ScreenAgent:
             if el is None:
                 raise ValueError(f"there is no element #{number}")
             return el.center, el
-        scale = shot["scale"]
-        x, y = round(float(args[index]) / scale), round(float(args[index + 1]) / scale)
+        scale, (ox, oy) = shot["scale"], shot["origin"]
+        x = ox + round(float(args[index]) / scale)
+        y = oy + round(float(args[index + 1]) / scale)
         sw, sh = shot["screen"]
         if not (0 <= x < sw and 0 <= y < sh):
             raise ValueError(f"({args[index]}, {args[index + 1]}) is outside the screenshot")
@@ -656,6 +710,8 @@ class ScreenAgent:
             self._confirm(task, text_arg or "Should I go ahead?")
             task.approved = True
             return "user said yes"
+        if verb == "inspect":
+            return self._inspect(task, cmd, shot)
 
         if mode == "dry-run":
             task.planned.append(self._describe(cmd))
@@ -667,7 +723,7 @@ class ScreenAgent:
             return "ignored: drawing is only for guide mode"
 
         if verb == "open":
-            return self._open(text_arg)
+            return self._open(task, text_arg)
 
         background_ok = (verb in ("press", "type", "focus") and args and args[0].startswith("#"))
         if mode == "background" and not background_ok:
@@ -678,6 +734,8 @@ class ScreenAgent:
             button = next((a for a in args[1:] if a in ("left", "right", "middle")), "left")
             count = 2 if verb == "double" else next(
                 (int(a[1:]) for a in args[1:] if re.fullmatch(r"x\d", a)), 1)
+            if el is not None and not self._uncover(shot, x, y):
+                return f"failed: #{el.number} is covered by another window"
             self._guard_target(task, x, y, el, "click")
             self._ink([{"type": "ripple", "x": x, "y": y}])
             pc_input.click(x, y, button, count)
@@ -693,12 +751,19 @@ class ScreenAgent:
             pc_input.drag(x1, y1, x2, y2)
             return "ok"
         if verb == "scroll":
-            (x, y), _ = self._point(cmd, shot)
-            rest = args[1:3] if args[0].startswith("#") else args[2:4]
-            nums = [int(float(a)) for a in rest] + [0, 0]
+            direction = args[0].lower() if args else "down"
+            if direction in ("up", "down", "left", "right"):
+                notches = int(float(args[1])) if len(args) > 1 and re.fullmatch(r"\d+(?:\.\d+)?", args[1]) else 5
+                dx = {"left": -notches, "right": notches}.get(direction, 0)
+                dy = {"up": -notches, "down": notches}.get(direction, 0)
+                x, y = pc_input.window_center(shot["hwnd"])
+            else:
+                (x, y), _ = self._point(cmd, shot)
+                rest = args[1:3] if args[0].startswith("#") else args[2:4]
+                dx, dy = ([int(float(a)) for a in rest] + [0, 0])[:2]
             if pc_input.is_own_window(pc_input.window_at(x, y)):
                 return "refused: that's JARVIS's own window"
-            pc_input.scroll(x, y, nums[0], nums[1])
+            pc_input.scroll(x, y, dx, dy)
             return "ok"
         if verb == "type":
             if args and args[0].startswith("#"):
@@ -715,6 +780,8 @@ class ScreenAgent:
                     return "ok"
                 if mode == "background":
                     return "failed: that control can't be pressed without the mouse"
+                if not self._uncover(shot, *el.center):
+                    return f"failed: #{el.number} is covered by another window"
                 pc_input.click(*el.center)
                 return "ok (clicked it)"
             combo = "+".join(args) if args else ""
@@ -760,36 +827,94 @@ class ScreenAgent:
             return "ok"
         if task.mode == "background":
             return "failed: that field can't be filled without the keyboard"
+        if not self._uncover(shot, *el.center):
+            return f"failed: #{el.number} is covered by another window"
         pc_input.click(*el.center)
         pc_input.press("ctrl+a")
         pc_input.type_text(text)
         return "ok (typed it)"
+
+    @staticmethod
+    def _uncover(shot: dict, x: int, y: int) -> bool:
+        """An element of the target window can be hidden behind another
+        window, and a click there would hit that window instead: bring the
+        target window to the front first. False if it's still covered."""
+        target = pc_input.root_window(shot["hwnd"])
+        if not target or pc_input.root_window(pc_input.window_at(x, y)) == target:
+            return True
+        pc_input.focus_window(target)
+        time.sleep(0.15)
+        return pc_input.root_window(pc_input.window_at(x, y)) == target
 
     def _focus_target(self, shot: dict) -> None:
         """Keystrokes must not land in JARVIS's own dashboard."""
         if pc_input.is_own_window(pc_input.user32.GetForegroundWindow()) and shot["hwnd"]:
             pc_input.focus_window(shot["hwnd"])
 
-    def _open(self, target: str) -> str:
+    def _open(self, task: _Task, target: str) -> str:
         target = target.strip()
         if not target:
             return "error: open what?"
+        before = set(pc_input.top_windows())
         if URL_RE.match(target):
             os.startfile(target)  # mailto: only opens a draft; sending is gated
-            self._sleep(1.5)
-            return "ok"
-        folder = KNOWN_FOLDERS.get(target.lower())
-        if folder is not None:
-            os.startfile(str(Path.home() / folder))
-            self._sleep(1.0)
-            return "ok"
-        if re.search(r"[\\/:]|\.(?:exe|bat|cmd|ps1|vbs|js|msi|lnk|scr|com|reg)$", target, re.IGNORECASE):
+            result, process = "ok", os.path.basename(system_control.default_browser_exe() or "")
+        elif target.lower() in KNOWN_FOLDERS:
+            os.startfile(str(Path.home() / KNOWN_FOLDERS[target.lower()]))
+            result, process = "ok", "explorer.exe"
+        elif re.search(r"[\\/:]|\.(?:exe|bat|cmd|ps1|vbs|js|msi|lnk|scr|com|reg)$", target, re.IGNORECASE):
             return "refused: open takes an app name, a known folder or an http(s) link"
-        if system_control.find_app(target) is None:
+        elif system_control.find_app(target) is None:
             return f"failed: no app called {target!r} is installed"
-        result = system_control.open_app(target)
-        self._sleep(2.0)  # apps take a moment to show a window
+        else:
+            result, process = system_control.open_app(target), ""
+        self._bring_forward(before, process)
+        task.end_step = True  # the screen has changed
         return result
+
+    def _bring_forward(self, before: set[int], process: str) -> None:
+        """Windows only lets the app you're using take the focus, so a window
+        JARVIS opens can appear behind it. Bring the new window to the front,
+        or the browser for a link, so the next screenshot and keys go there."""
+        foreground = pc_input.user32.GetForegroundWindow()
+        deadline = time.monotonic() + (2.5 if process else 6.0)
+        hwnd = 0
+        while time.monotonic() < deadline:
+            self._sleep(0.25)
+            fresh = [h for h in pc_input.top_windows() if h not in before]
+            if fresh:
+                hwnd = fresh[0]
+                break
+            now = pc_input.user32.GetForegroundWindow()
+            if now and now != foreground and not pc_input.is_own_window(now):
+                self._sleep(0.6)  # it came forward by itself
+                return
+        if not hwnd and process:
+            hwnd = next((h for h in pc_input.top_windows()
+                         if pc_input.window_process_name(h).lower() == process.lower()), 0)
+        if hwnd:
+            self._sleep(0.4)  # let it finish appearing
+            pc_input.focus_window(hwnd)
+        self._sleep(0.6)
+
+    def _inspect(self, task: _Task, cmd: Command, shot: dict) -> str:
+        nums = [a for a, q in zip(cmd.args, cmd.quoted) if not q]
+        sw, sh = shot["screen"]
+        if nums and nums[0].startswith("#"):
+            el = self._element(nums[0])
+            box = (el.left - 60, el.top - 60, el.right + 60, el.bottom + 60)
+        elif len(nums) >= 4:
+            (x, y), _ = self._point(Command("inspect", nums[:2], [False, False], cmd.raw), shot)
+            box = (x, y, x + float(nums[2]) / shot["scale"], y + float(nums[3]) / shot["scale"])
+        else:
+            raise ValueError("inspect needs X Y W H or #N")
+        left, top = max(0, int(box[0])), max(0, int(box[1]))
+        right, bottom = min(sw, int(box[2])), min(sh, int(box[3]))
+        if right - left < 24 or bottom - top < 24:
+            raise ValueError("that area is too small to zoom into")
+        task.zoom = (left, top, right, bottom)
+        task.end_step = True
+        return "ok: the next screenshot is zoomed into that area"
 
     # -- the safety gate ----------------------------------------------------------------
 
@@ -862,6 +987,7 @@ class ScreenAgent:
 
     def _guide(self, cmd: Command, shot: dict) -> str:
         verb, args, scale = cmd.verb, cmd.args, shot["scale"]
+        ox, oy = shot["origin"]
         label = next((a for a, q in zip(args, cmd.quoted) if q), "")
         nums = [a for a, q in zip(args, cmd.quoted) if not q]
         if verb == "clear":
@@ -871,15 +997,27 @@ class ScreenAgent:
             (x, y), _ = self._point(Command(verb, nums, [False] * len(nums), cmd.raw), shot)
             self._ink([{"type": "clear"}, {"type": "point", "x": x, "y": y, "label": label}])
             return "ok"
-        values = [round(float(a) / scale) for a in nums]
-        if verb == "circle" and len(values) >= 3:
-            self._ink([{"type": "circle", "x": values[0], "y": values[1], "r": max(values[2], 8)}])
-        elif verb == "arrow" and len(values) >= 4:
-            self._ink([{"type": "arrow", "x1": values[0], "y1": values[1], "x2": values[2], "y2": values[3]}])
-        elif verb == "highlight" and len(values) >= 4:
-            self._ink([{"type": "highlight", "x": values[0], "y": values[1], "w": values[2], "h": values[3]}])
-        else:
+        if verb not in ("circle", "arrow", "highlight"):
             return "refused: in guide mode use point, circle, arrow, highlight, clear, say"
+        if nums and nums[0].startswith("#"):
+            el = self._element(nums[0])
+            (cx, cy), w, h = el.center, el.right - el.left, el.bottom - el.top
+            shape = {
+                "circle": {"type": "circle", "x": cx, "y": cy, "r": max(w, h) / 2 + 10},
+                "highlight": {"type": "highlight", "x": el.left - 4, "y": el.top - 4, "w": w + 8, "h": h + 8},
+                "arrow": {"type": "arrow", "x1": cx + 90, "y1": cy + 90, "x2": cx + 10, "y2": cy + 10},
+            }[verb]
+        else:
+            v = [float(a) / scale for a in nums]
+            if verb == "circle" and len(v) >= 3:
+                shape = {"type": "circle", "x": ox + v[0], "y": oy + v[1], "r": max(v[2], 8)}
+            elif verb == "arrow" and len(v) >= 4:
+                shape = {"type": "arrow", "x1": ox + v[0], "y1": oy + v[1], "x2": ox + v[2], "y2": oy + v[3]}
+            elif verb == "highlight" and len(v) >= 4:
+                shape = {"type": "highlight", "x": ox + v[0], "y": oy + v[1], "w": v[2], "h": v[3]}
+            else:
+                raise ValueError(f"{verb} needs more numbers, or #N")
+        self._ink([shape])
         return "ok"
 
     def _ink(self, shapes: list[dict]) -> None:
@@ -902,8 +1040,7 @@ agent = ScreenAgent()
 _PREFIX = r"^\s*(?:(?:hey\s+|ok\s+|okay\s+)?jarvis[,\s]+)?(?:please\s+|can you\s+|could you\s+)?"
 _AGENT_RE = re.compile(
     _PREFIX + r"(?:take (?:over|control)(?: of (?:my|the) (?:pc|computer|screen))?|"
-    r"(?:control|operate|use) (?:my|the) (?:pc|computer|screen|mouse)|"
-    r"on (?:my|the) (?:screen|pc|computer)|computer)"
+    r"(?:control|operate|use) (?:my|the) (?:pc|computer|screen|mouse)|on (?:my|the) screen)"
     r"[\s,:]+(?:and\s+|to\s+|then\s+)?(?P<task>.{3,})$", re.IGNORECASE)
 _GUIDE_RE = re.compile(
     _PREFIX + r"(?P<task>(?:guide me|show me (?:how|where)|walk me through|teach me how)\b.{3,})$",
@@ -917,8 +1054,11 @@ _STOP_RE = re.compile(
     r"^\s*(?:(?:hey\s+)?jarvis[,\s]+)?(?:stop|cancel|abort|halt|quit|enough|stand down)"
     r"(?:\s+(?:it|that|now|the task|this|controlling(?: the (?:screen|pc|computer))?|everything))*[\s.!]*$",
     re.IGNORECASE)
-_YES_RE = re.compile(r"^\s*(?:yes|yeah|yep|yup|sure|ok(?:ay)?|go(?: ahead)?|do it|confirm(?:ed)?|"
-                     r"proceed|send it|affirmative|correct)\b[\s\w,.!]*$", re.IGNORECASE)
+# A plain yes, optionally with a few polite words — "yes but change the text"
+# is not a yes to sending what's there.
+_YES_WORDS = r"(?:yes|yeah|yep|yup|sure|ok(?:ay)?|go ahead|do it|confirm(?:ed)?|proceed|send it|affirmative|correct)"
+_YES_RE = re.compile(rf"^\s*{_YES_WORDS}(?:[\s,]+(?:{_YES_WORDS}|please|thanks|thank you|jarvis))*[\s.!]*$",
+                     re.IGNORECASE)
 _NO_RE = re.compile(r"^\s*(?:no|nope|nah|don'?t|do not|cancel|stop|wait|negative|never ?mind)\b",
                     re.IGNORECASE)
 

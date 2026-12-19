@@ -10,7 +10,7 @@ import json
 
 import httpx
 
-from . import (briefing, config, downloads, image_gen, instant_commands, knowledge, memory,
+from . import (briefing, coder, config, downloads, image_gen, instant_commands, knowledge, memory,
                ollama_vram, screen_agent, system_control, weather)
 from .browser_control import BrowserController, BrowserError
 
@@ -48,6 +48,9 @@ SYSTEM_PROMPT = (
     "arithmetic or unit conversion — these are exact where your own math may not be. "
     "When the user asks you to draw, paint, or generate/create an image or picture, call "
     "generate_image with a vivid, detailed description of what they want. "
+    "You can change your own source code (add a feature or voice command, change how you behave, "
+    "fix a bug) with change_own_code, but only when the user asks you to change, upgrade or fix "
+    "yourself or your code. "
     "After using a tool, briefly tell the user what you did or what you found. "
     "NEVER say you did something (opened a site, opened the dashboard, clicked, searched) "
     "unless you actually called the matching tool in this turn — if an action is warranted, "
@@ -460,7 +463,23 @@ IMAGE_TOOLS = [
     },
 ]
 
-ALL_TOOLS = BROWSER_TOOLS + SYSTEM_TOOLS + SYSTEM_CONTROL_TOOLS + REMINDER_TOOLS + MEMORY_TOOLS + DESKTOP_TOOLS + BRIEFING_TOOLS + KNOWLEDGE_TOOLS + IMAGE_TOOLS  # Gemini-shaped; others are derived from this
+SELF_EDIT_TOOLS = [
+    {
+        "name": "change_own_code",
+        "description": "Change JARVIS's own source code: add a feature or voice command, change how JARVIS "
+        "behaves or a default setting, or fix a bug in JARVIS. Use only when the user asks you to change, "
+        "upgrade or fix yourself or your code. Claude Code makes the edit in the background; the user is "
+        "asked to confirm first, and offered a restart to load it when it's done.",
+        "parameters": {
+            "type": "object",
+            "properties": {"request": {"type": "string",
+                                       "description": "What to change, in the user's words, with every detail they gave"}},
+            "required": ["request"],
+        },
+    },
+]
+
+ALL_TOOLS = BROWSER_TOOLS + SYSTEM_TOOLS + SYSTEM_CONTROL_TOOLS + REMINDER_TOOLS + MEMORY_TOOLS + DESKTOP_TOOLS + BRIEFING_TOOLS + KNOWLEDGE_TOOLS + IMAGE_TOOLS + SELF_EDIT_TOOLS  # Gemini-shaped; others are derived from this
 
 OPENAI_TOOLS = [
     {"type": "function", "function": {"name": t["name"], "description": t["description"], "parameters": t["parameters"]}}
@@ -608,6 +627,10 @@ class Brain:
             if answer is not None:
                 agent.answer(answer)
                 return "Going ahead." if answer else "Okay, I won't."
+        # "change your code so that ...", "undo that change", "restart yourself"
+        reply = coder.agent.handle(user_text)
+        if reply is not None:
+            return reply
         if agent.running and screen_agent.match_stop(user_text):
             agent.stop()
             return "Stopped."
@@ -675,6 +698,8 @@ class Brain:
             if name == "operate_computer":
                 return self._start_screen_task(args.get("task", ""), args.get("mode") or config.AGENT_MODE,
                                                self.active_backend)
+            if name == "change_own_code":
+                return coder.agent.request(args.get("request", ""))
             handler = self._MEMORY_HANDLERS.get(name)
             if handler is not None:
                 if name == "wipe_memory":
@@ -837,7 +862,8 @@ class Brain:
             "claim you did. If asked to, say you can't do that yourself, and suggest phrasing it as "
             "'take over and' followed by the task (for example 'take over and turn on dark mode "
             "in Settings') — JARVIS's screen agent then does it on screen — or just 'open' plus "
-            "an app name, or 'guide me to' plus the task to be shown where to click."
+            "an app name, or 'guide me to' plus the task to be shown where to click. To change "
+            "JARVIS's own code, they say 'change your code so that' plus what they want."
         )
         messages = [{"role": "system", "content": self._system_prompt() + no_tools}]
         messages.extend(

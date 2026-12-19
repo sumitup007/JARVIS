@@ -121,7 +121,7 @@ def _app_path_exe(name: str) -> str | None:
     return None
 
 
-def _default_browser_exe() -> str | None:
+def default_browser_exe() -> str | None:
     """The executable Windows opens https:// links with."""
     try:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
@@ -205,7 +205,7 @@ def find_app(name: str) -> tuple[str, list[str] | str] | None:
     candidates = _APP_ALIASES.get(raw.lower(), [raw])
     for candidate in candidates:
         if candidate == "@default-browser":
-            exe = _default_browser_exe()
+            exe = default_browser_exe()
             if exe:
                 return Path(exe).stem.replace("msedge", "Edge").title(), [exe]
             continue

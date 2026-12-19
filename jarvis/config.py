@@ -8,7 +8,10 @@ load_dotenv(Path(__file__).resolve().parent.parent / ".env")
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
 GEMINI_MODEL = os.getenv("JARVIS_GEMINI_MODEL", "gemini-2.5-flash")
 
-OLLAMA_HOST = os.getenv("OLLAMA_HOST", "http://localhost:11434")
+# 127.0.0.1, not "localhost": on Windows "localhost" tries IPv6 first and
+# waits ~2 s for it to fail on every new connection, since Ollama listens on
+# IPv4 only.
+OLLAMA_HOST = os.getenv("OLLAMA_HOST", "http://127.0.0.1:11434")
 OLLAMA_MODEL = os.getenv("JARVIS_OLLAMA_MODEL", "llama3.2:3b")
 # Generous default: large local models can take a while to load into memory on
 # the first call after Ollama starts (subsequent calls are much faster).
@@ -110,6 +113,22 @@ AGENT_LOCAL_IMAGE_WIDTH = int(os.getenv("JARVIS_AGENT_LOCAL_IMAGE_WIDTH", "1024"
 AGENT_CONFIRM_RISKY = os.getenv("JARVIS_AGENT_CONFIRM_RISKY", "true").strip().lower() in ("1", "true", "yes", "on")
 AGENT_LOCAL_VISION_MODELS = [m.strip() for m in os.getenv(
     "JARVIS_AGENT_LOCAL_VISION_MODELS", "qwen3.5:9b,gemma3:4b").split(",") if m.strip()]
+
+# Self-editing ("change your code so that ...", see coder.py): Claude Code
+# edits JARVIS's own source, sandboxed to this folder, then JARVIS checks the
+# result and offers to restart into it. "undo that change" reverts it.
+#   CODER_CLAUDE_PATH: the claude executable; empty = find it on PATH, from
+#   the native installer, or bundled with the VS Code / Antigravity / Cursor
+#   extension.
+#   CODER_MODEL: "sonnet", "opus", ...; empty = Claude Code's default.
+#   CODER_CONFIRM: ask "Shall I go ahead?" before changing anything.
+#   CODER_TIMEOUT_MIN: stop (and undo) a change still running after this long.
+#   CODER_FIX_ATTEMPTS: rounds Claude Code gets to fix a change that fails the checks.
+CODER_CLAUDE_PATH = os.getenv("JARVIS_CODER_CLAUDE_PATH", "").strip().strip('"')
+CODER_MODEL = os.getenv("JARVIS_CODER_MODEL", "").strip()
+CODER_CONFIRM = os.getenv("JARVIS_CODER_CONFIRM", "true").strip().lower() in ("1", "true", "yes", "on")
+CODER_TIMEOUT_MIN = float(os.getenv("JARVIS_CODER_TIMEOUT_MIN", "20"))
+CODER_FIX_ATTEMPTS = int(os.getenv("JARVIS_CODER_FIX_ATTEMPTS", "2"))
 
 # Speak replies to commands typed in the dashboard (voice turns always speak).
 SPEAK_TYPED_REPLIES = os.getenv("JARVIS_SPEAK_TYPED_REPLIES", "true").strip().lower() in ("1", "true", "yes", "on")
