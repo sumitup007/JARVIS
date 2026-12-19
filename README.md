@@ -51,7 +51,8 @@ and a matching git tag).
 13. **Text-to-image**: "draw a fox in the snow" / "generate an image of a
     castle at sunset" — saved to Pictures\JARVIS and opened. Runs **locally
     and free by default** on the NVIDIA GPU (Stable Diffusion SDXL-Turbo,
-    ~1 s per image once loaded); Gemini/OpenAI image models are opt-in via
+    ~1 s per image once loaded; its ~10 GB runtime downloads in the
+    background on first launch); Gemini/OpenAI image models are opt-in via
     `JARVIS_IMAGE_BACKEND` in `.env`. Works with every brain, local ones
     included.
 
@@ -85,12 +86,20 @@ From the project root, in PowerShell or cmd:
 ```
 
 On first run this creates the venv, installs dependencies and Playwright
-Chromium, downloads the Vosk speech model and (with an NVIDIA GPU) the ~7 GB
-local image model, creates `.env`, and starts Ollama
+Chromium, downloads the Vosk speech model, creates `.env`, and starts Ollama
 if it's installed — then launches JARVIS. Later runs skip straight to
 launching (dependencies re-install automatically when `requirements.txt`
 changes; `.\run -Setup` forces it). You still need Python 3 and, for local
 models, Ollama installed. The manual steps below are what it automates.
+
+**Big downloads never block startup.** JARVIS opens right away and fetches
+the rest in the background — the local image runtime on NVIDIA machines
+(CUDA PyTorch + SDXL-Turbo, ~10 GB, once) and the default local model if
+Ollama has none — with a progress bar per download at the top of the
+dashboard (bytes, speed, time left) and in the tray tooltip. Everything else
+works meanwhile; asking for something still downloading gets "still
+downloading — 42 percent done", and JARVIS tells you when it's ready.
+Interrupted downloads resume on the next launch.
 
 ## Setup (manual)
 
@@ -130,6 +139,11 @@ ollama pull qwen2.5:1.5b
 ollama pull gemma3:4b
 ollama pull qwen3.5:9b
 ```
+
+You can also download models from inside JARVIS, in the background with a
+progress bar: type **"download model qwen3:4b"** in the dashboard command
+line, or click a model button marked ⬇ (one pinned in `JARVIS_LOCAL_MODELS`
+but not pulled yet) — JARVIS switches to it and says it's ready once done.
 
 **Every model installed in Ollama is auto-discovered at startup** and becomes
 a backend button — the pulls above are just this machine's benchmarked
@@ -192,6 +206,9 @@ jarvis/
   desktop_services.py     main-thread screenshot/clipboard services
   hotkeys.py              global Ctrl+Alt+J / Ctrl+Alt+D
   image_gen.py            text-to-image (local SDXL-Turbo / Gemini / OpenAI)
+  image_setup.py          background install of the local image runtime (PyTorch + weights)
+  downloads.py            background downloads with progress (models, image runtime)
+  ollama_vram.py          per-model GPU memory cap (calibrated num_gpu)
   speech.py               Vosk STT + edge-tts/SAPI5 TTS
   voice_activation.py     wake word + clap detection (shared mic stream)
   conversation_worker.py  voice/text/announcement worker threads

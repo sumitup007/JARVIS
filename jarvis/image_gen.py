@@ -5,8 +5,10 @@ returns a short spoken-English sentence and never raises.
 
 Providers (JARVIS_IMAGE_BACKEND):
 - "local" (default): Stable Diffusion (SDXL-Turbo by default) on the local
-  NVIDIA GPU via diffusers — free and offline. Loaded lazily on the first
-  request and kept in VRAM afterwards.
+  NVIDIA GPU via diffusers — free and offline. Its runtime and weights are
+  installed in the background on first launch (image_setup.py); requests
+  before that finishes get a progress reply. Loaded lazily on the first
+  request and kept in memory afterwards.
 - "gemini": Gemini image model via generateContent with IMAGE output.
 - "openai": OpenAI Images API.
 - "auto": local if a CUDA GPU is available, else Gemini if GEMINI_API_KEY
@@ -26,7 +28,7 @@ from pathlib import Path
 
 import httpx
 
-from . import config
+from . import config, image_setup
 
 IMAGE_DIR = Path.home() / "Pictures" / "JARVIS"
 TIMEOUT_SEC = 120.0
@@ -65,8 +67,18 @@ def generate_image(prompt: str) -> str:
             backend = "gemini" if config.GEMINI_API_KEY else "openai" if config.OPENAI_API_KEY else ""
     try:
         if backend == "local":
+            if not image_setup.gpu_present():
+                return "Local image generation needs an NVIDIA GPU."
+            if not image_setup.ready():
+                busy = image_setup.busy_message()
+                if busy:
+                    return busy
+                image_setup.start()
+                return ("Image generation needs a one-time download of about 10 gigabytes first. "
+                        "I've started it in the background — the dashboard shows the progress, "
+                        "and I'll tell you when it's ready.")
             if not local_available():
-                return "Local image generation needs an NVIDIA GPU with the CUDA build of PyTorch."
+                return "Local image generation needs the CUDA build of PyTorch, which isn't working."
             png = _local(prompt)
         elif backend == "gemini":
             if not config.GEMINI_API_KEY:
@@ -104,8 +116,11 @@ _local_ok: bool | None = None
 
 
 def local_available() -> bool:
-    """True if diffusers and a CUDA-capable PyTorch are installed (cached)."""
+    """True if diffusers and a CUDA-capable PyTorch are installed (cached).
+    Never imports torch while background setup may still be replacing it."""
     global _local_ok
+    if not image_setup.ready():
+        return False
     if _local_ok is None:
         try:
             import diffusers  # noqa: F401
@@ -116,63 +131,26 @@ def local_available() -> bool:
     return _local_ok
 
 
-_hf_tls_fixed = False
-
-
-def _fix_hf_tls() -> None:
-    """Give huggingface_hub a plain stdlib TLS context.
-
-    Its HTTP client otherwise builds a truststore SSLContext, which recurses
-    infinitely on Python 3.14 (RecursionError on every download). The stdlib
-    context on Windows still loads the system certificate stores, so HTTPS
-    scanning by antivirus (the reason pip-system-certs is installed) keeps
-    working."""
-    global _hf_tls_fixed
-    if _hf_tls_fixed:
-        return
-    import ssl
-
-    import httpx2
-    from huggingface_hub import set_client_factory
-    from huggingface_hub.utils._http import hf_request_event_hook
-
-    ctx = ssl.create_default_context()
-    set_client_factory(lambda: httpx2.Client(
-        verify=ctx, event_hooks={"request": [hf_request_event_hook]},
-        follow_redirects=True, timeout=None,
-    ))
-    _hf_tls_fixed = True
-
-
-def prefetch_local_model() -> None:
-    """Download the local model weights without loading them (used by the
-    launcher). Raises if the weights aren't in the cache afterwards, so the
-    launcher never records a download that didn't happen."""
-    _fix_hf_tls()
-    from diffusers import DiffusionPipeline
-    from huggingface_hub import hf_hub_download
-
-    DiffusionPipeline.download(config.LOCAL_IMAGE_MODEL, variant="fp16")
-    hf_hub_download(config.LOCAL_IMAGE_MODEL, "model_index.json", local_files_only=True)
-
-
 def _local(prompt: str) -> bytes | None:
     global _local_pipe
-    _fix_hf_tls()
+    image_setup.fix_hf_tls()
     import torch
     from diffusers import AutoPipelineForText2Image
 
     with _local_lock:  # one generation at a time; also guards the lazy load
         if _local_pipe is None:
-            kwargs = {"torch_dtype": torch.float16, "variant": "fp16"}
             try:
-                # Offline first: the launcher pre-downloads the weights, so the
-                # online revision check is unnecessary.
+                # Offline only: setup already downloaded the weights, and a
+                # download here would block the conversation for minutes.
                 _local_pipe = AutoPipelineForText2Image.from_pretrained(
-                    config.LOCAL_IMAGE_MODEL, local_files_only=True, **kwargs)
-            except OSError:  # not cached yet: download it
-                _local_pipe = AutoPipelineForText2Image.from_pretrained(
-                    config.LOCAL_IMAGE_MODEL, **kwargs)
+                    config.LOCAL_IMAGE_MODEL, local_files_only=True,
+                    torch_dtype=torch.float16, variant="fp16")
+            except OSError as exc:
+                # The cached weights went missing: re-download in the background.
+                image_setup.invalidate_weights()
+                image_setup.start()
+                raise RuntimeError("the image model files are missing, so I've started "
+                                   "downloading them again — the dashboard shows the progress") from exc
             # Keep only the component currently running (text encoders, UNet,
             # VAE) on the GPU: ~5 GB peak instead of ~7 GB, so the image model
             # fits beside a capped local LLM on a 12 GB card.

@@ -89,6 +89,7 @@ class JarvisTray(QObject):
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         self._state = "idle"
+        self._activity = ""  # e.g. "downloading qwen3:4b 42%"
         self._tray: QSystemTrayIcon | None = None
 
         if not QSystemTrayIcon.isSystemTrayAvailable():
@@ -126,7 +127,18 @@ class JarvisTray(QObject):
     # -- Presence -----------------------------------------------------------
 
     def _tooltip(self, state: str) -> str:
-        return f"JARVIS — {state}"
+        text = f"JARVIS — {state}"
+        if self._activity:
+            text += f" · {self._activity}"
+        return text[:127]  # Windows truncates tray tooltips at 127 characters
+
+    def set_activity(self, text: str) -> None:
+        """Background activity (e.g. download progress) appended to the tooltip."""
+        if text == self._activity:
+            return
+        self._activity = text
+        if self._tray is not None:
+            self._tray.setToolTip(self._tooltip(self._state))
 
     def set_state(self, state: str) -> None:
         """Retint the icon + tooltip to reflect the current JARVIS state."""

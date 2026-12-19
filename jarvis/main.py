@@ -3,11 +3,11 @@
 import sys
 import time
 
-from PyQt6.QtCore import QObject, pyqtSignal
+from PyQt6.QtCore import QObject, QTimer, pyqtSignal
 from PyQt6.QtWidgets import QApplication
 
-from . import config
-from .brain import Brain
+from . import config, downloads, image_setup
+from .brain import Brain, local_backend_id
 from .conversation_worker import AnnounceWorker, ConversationWorker, ModelLoadWorker, TextCommandWorker
 from .dashboard import SystemDashboard
 from .desktop_services import MainThreadServices
@@ -34,6 +34,7 @@ class _AppSignals(QObject):
     """
 
     sleep_requested = pyqtSignal()
+    download_finished = pyqtSignal(dict)  # downloads.py task info, from its worker thread
 
 
 class JarvisApp:
@@ -101,6 +102,16 @@ class JarvisApp:
         self.dashboard.visibility_changed.connect(self._on_dashboard_visibility_changed)
         self.app.aboutToQuit.connect(self.brain.close)
 
+        # Background downloads (models, image runtime): JARVIS stays usable
+        # while they run; completions are delivered onto the main thread.
+        self._switch_after_download: set[str] = set()  # models to switch to once pulled
+        self._signals.download_finished.connect(self._on_download_finished)
+        downloads.manager.add_listener(self._signals.download_finished.emit)
+        self._download_status_timer = QTimer()
+        self._download_status_timer.timeout.connect(self._refresh_download_status)
+        self._download_status_timer.start(2000)
+        self.app.aboutToQuit.connect(image_setup.shutdown)
+
     def _is_busy(self) -> bool:
         return (
             (self.worker is not None and self.worker.isRunning())
@@ -165,6 +176,8 @@ class JarvisApp:
     def _load_model(self, backend: str) -> None:
         """Load `backend`'s model in the background, then announce readiness."""
         if backend.startswith("ollama/"):
+            if self._download_if_missing(backend):
+                return  # loads (and announces) once the download finishes
             self.dashboard.bridge.reply_ready.emit(f"Loading {backend.upper()}…")
         worker = ModelLoadWorker(self.brain, backend)
         worker.loaded.connect(self._on_model_loaded)
@@ -185,6 +198,75 @@ class JarvisApp:
         if backend != self.brain.active_backend:
             return
         self._on_dashboard_error(f"Couldn't load {backend}: {message}")
+
+    # -- Background downloads ----------------------------------------------------
+
+    def _download_if_missing(self, backend: str) -> bool:
+        """If a local backend's model isn't pulled yet, download it in the
+        background and switch to it when done. True if a download is running."""
+        model = downloads.canonical_model(backend.split("/", 1)[1])
+        if downloads.manager.active(downloads.model_task_id(model)) is None:
+            installed = downloads.installed_models(max_age=5)
+            if installed is None or model in installed:
+                return False  # already there (or Ollama is down — loading will say so)
+            downloads.pull_model(model)
+        self._switch_after_download.add(model)
+        self.dashboard.bridge.reply_ready.emit(
+            f"Downloading {model} in the background — progress is at the top of the "
+            "dashboard. I'll switch to it and let you know when it's ready.")
+        return True
+
+    def _register_local_model(self, model: str) -> str:
+        """Make a freshly pulled model a selectable brain; returns its backend id."""
+        for existing in config.LOCAL_MODELS:
+            if downloads.canonical_model(existing) == model:
+                backend = local_backend_id(existing)
+                break
+        else:
+            config.LOCAL_MODELS.append(model)
+            backend = local_backend_id(model)
+        self.brain.usage.setdefault(backend, {"requests": 0, "input_tokens": 0, "output_tokens": 0})
+        return backend
+
+    def _on_download_finished(self, info: dict) -> None:
+        if info["status"] != "done":
+            self._switch_after_download.discard(info["label"])
+            message = f"Download failed: {info['label']} — {info['error']}"
+            self.dashboard.add_notification(
+                message[:80], body=message + "\n\nUse Retry in the dashboard's download panel.",
+                kind="error")
+            if config.TOASTS_ENABLED:
+                self.tray.notify("Download failed", message, kind="error")
+            return
+
+        if info["kind"] == "model":
+            model = info["label"]
+            downloads.invalidate_installed()
+            backend = self._register_local_model(model)
+            self.dashboard.add_notification(f"Downloaded {model}",
+                                            body=f"{model} is ready to use as a brain.", kind="info")
+            if config.TOASTS_ENABLED:
+                self.tray.notify("Download complete", f"{model} is ready.", kind="info")
+            if model in self._switch_after_download:
+                self._switch_after_download.discard(model)
+                self.brain.set_active_backend(backend)
+                self._load_model(backend)  # says the ready phrase once loaded
+            elif not self._asleep:
+                self._announce(f"{model.replace(':', ' ')} has finished downloading.")
+        elif info["kind"] == "image":
+            self.dashboard.add_notification(
+                "Image generation is ready",
+                body="Local text-to-image is installed — try \"draw a fox in the snow\".", kind="info")
+            if config.TOASTS_ENABLED:
+                self.tray.notify("Download complete", "Image generation is ready.", kind="info")
+            if not self._asleep:
+                self._announce("Image generation is ready.")
+
+    def _refresh_download_status(self) -> None:
+        running = [t for t in downloads.manager.snapshot() if t["status"] == "running"]
+        self.tray.set_activity("; ".join(
+            f"downloading {t['label']}" + (f" {t['pct']:.0f}%" if t["pct"] is not None else "")
+            for t in running))
 
     def _speak_announcement(self, text: str) -> None:
         # speech.speak blocks, so it must run off the main thread.
@@ -319,17 +401,25 @@ class JarvisApp:
 
     def _handle_backend_switch(self, name: str) -> None:
         try:
-            self.brain.set_active_backend(name)
-            print(f"[JARVIS] Switched active brain to: {name}")
-            self._load_model(self.brain.active_backend)
+            backend = Brain._resolve_backend(name)
         except ValueError as exc:
             self.dashboard.bridge.reply_ready.emit(str(exc))
+            return
+        # A model that isn't pulled yet: download it first, switch when ready.
+        if backend.startswith("ollama/") and self._download_if_missing(backend):
+            return
+        self.brain.set_active_backend(backend)
+        print(f"[JARVIS] Switched active brain to: {backend}")
+        self._load_model(backend)
 
     def run(self) -> int:
         self._update_overlay_visibility()  # hidden at startup: idle + dashboard about to open
         self.dashboard.request_open()
         self.voice_activation.start()
         self._load_model(self.brain.active_backend)  # warm the default brain, then announce
+        if image_setup.start():  # first run on a GPU machine: ~10 GB, in the background
+            print("[JARVIS] Setting up local image generation in the background "
+                  "(progress on the dashboard).")
         print('JARVIS is running. Clap twice or say "hey jarvis" to talk (the orb only '
               "appears while it's listening/thinking/speaking, and stays hidden while the "
               "dashboard is open).")

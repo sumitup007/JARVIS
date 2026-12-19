@@ -15,7 +15,7 @@ from PyQt6.QtWebChannel import QWebChannel
 from PyQt6.QtWebEngineWidgets import QWebEngineView
 from PyQt6.QtWidgets import QVBoxLayout, QWidget
 
-from . import ai_usage, config, version, weather
+from . import ai_usage, config, downloads, version, weather
 
 HTML_PATH = Path(__file__).resolve().parent / "web" / "dashboard.html"
 RELEASE_NOTES_PATH = Path(__file__).resolve().parent.parent / "docs" / "RELEASE_NOTES.md"
@@ -145,6 +145,14 @@ class DashboardBridge(QObject):
             return
         self.backend_handler(name)
 
+    @pyqtSlot(str)
+    def retry_download(self, task_id: str) -> None:
+        downloads.manager.retry(task_id)
+
+    @pyqtSlot(str)
+    def dismiss_download(self, task_id: str) -> None:
+        downloads.manager.dismiss(task_id)
+
 
 class SystemDashboard(QWidget):
     open_requested = pyqtSignal()
@@ -179,8 +187,6 @@ class SystemDashboard(QWidget):
         self._proc_cache: dict[int, psutil.Process] = {}
         self._openai_usage_cache = {"available": False, "note": "not checked yet"}
         self._weather_cache = {"available": False, "note": "not checked yet"}
-        self._ollama_tags_cache: set[str] | None = None
-        self._ollama_tags_time = 0.0
         self._mem_breakdown: dict | None = None
 
         # Notifications center (bell in the HUD top bar). Session-scoped list;
@@ -329,6 +335,7 @@ class SystemDashboard(QWidget):
             "swap_used_gb": round(_gb(swap.used), 2),
             "swap_total_gb": round(_gb(swap.total), 2),
             "mem_breakdown": self._mem_breakdown,
+            "downloads": downloads.manager.snapshot(),
             "gpu_name": gpu["gpu_name"] if gpu else "",
             "disk_pct": du.percent,
             "net_up": up_kbps,
@@ -374,23 +381,10 @@ class SystemDashboard(QWidget):
     def _installed_local_models(self) -> set[str] | None:
         """Names of models Ollama has pulled, or None if Ollama is unreachable.
 
-        Cached briefly — this runs on the 1s refresh tick.
+        Cached (this runs on the 1s refresh tick); a finished download
+        invalidates the cache so its button enables right away.
         """
-        now = time.time()
-        if now - self._ollama_tags_time < 30:
-            return self._ollama_tags_cache
-        self._ollama_tags_time = now
-        try:
-            import httpx
-
-            response = httpx.get(f"{config.OLLAMA_HOST}/api/tags", timeout=2.0)
-            response.raise_for_status()
-            self._ollama_tags_cache = {
-                m["name"] for m in response.json().get("models", [])
-            }
-        except Exception:  # noqa: BLE001
-            self._ollama_tags_cache = None
-        return self._ollama_tags_cache
+        return downloads.installed_models()
 
     def _usage_rows(self) -> list[dict]:
         cloud = [
@@ -411,14 +405,22 @@ class SystemDashboard(QWidget):
             (backend, label, configured, "no API key set in .env")
             for backend, label, configured in cloud
         ]
+        download_state: dict[str, dict] = {}  # backend id -> pill extras
         for model in config.LOCAL_MODELS:
             backend_id = f"ollama/{model}"
-            if installed is None:
+            busy = downloads.manager.active(downloads.model_task_id(model))
+            if busy is not None:
+                pct = busy["pct"] or 0
+                configured, note = False, f"downloading — {pct:.0f}%"
+                download_state[backend_id] = {"download_pct": round(pct)}
+            elif installed is None:
                 configured, note = False, "Ollama isn't running"
-            elif model in installed:
+            elif downloads.canonical_model(model) in installed or model in installed:
                 configured, note = True, ""
             else:
-                configured, note = False, f"not pulled — run: ollama pull {model}"
+                # Clicking it downloads the model in the background, then switches.
+                configured, note = True, "not downloaded yet — click to download"
+                download_state[backend_id] = {"downloadable": True}
             entries.append((backend_id, f"{model.upper()} · LOCAL", configured, note))
 
         rows = []
@@ -432,6 +434,7 @@ class SystemDashboard(QWidget):
                 "backend": backend_id,
                 "clickable": configured,
                 "active": self._brain.active_backend == backend_id,
+                **download_state.get(backend_id, {}),
             }
             if stats["requests"] > 0:
                 row.update({

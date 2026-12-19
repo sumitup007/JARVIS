@@ -3,6 +3,10 @@
 # Chromium, Vosk model, .env, Ollama server), then starts the app.
 # Each step is skipped when already done, so normal launches are instant.
 # Pass -Setup to force the dependency steps to re-run.
+#
+# Big downloads are NOT done here: JARVIS itself fetches the local image
+# runtime (CUDA PyTorch + SDXL-Turbo, ~10 GB) and any missing Ollama model in
+# the background after it starts, with progress bars on the dashboard.
 param([switch]$Setup)
 
 $ErrorActionPreference = "Stop"
@@ -23,21 +27,6 @@ if (-not (Test-Path $venvPython)) {
     if ($LASTEXITCODE -ne 0) { throw "Failed to create the virtual environment." }
 }
 New-Item -ItemType Directory -Force -Path $stampDir | Out-Null
-
-# 1b. CUDA PyTorch for local text-to-image (NVIDIA GPUs only). Installed from
-# PyTorch's own index first: PyPI's Windows torch wheels are CPU-only, and
-# would otherwise be pulled in by `accelerate` from requirements.txt.
-$hasGpu = [bool](Get-Command nvidia-smi -ErrorAction SilentlyContinue)
-$torchStamp = Join-Path $stampDir "torch-cuda"
-if ($hasGpu -and ($Setup -or -not (Test-Path $torchStamp))) {
-    & $venvPython -c "import sys, torch; sys.exit(0 if torch.cuda.is_available() else 1)" 2>$null
-    if ($LASTEXITCODE -ne 0) {
-        Write-Step "Installing PyTorch with CUDA (one-time, ~3 GB)..."
-        & $venvPython -m pip install --force-reinstall torch --index-url https://download.pytorch.org/whl/cu130
-        if ($LASTEXITCODE -ne 0) { throw "CUDA PyTorch install failed." }
-    }
-    New-Item -ItemType File -Force -Path $torchStamp | Out-Null
-}
 
 # 2. Python dependencies (re-installed whenever requirements.txt changes)
 $reqHash = (Get-FileHash requirements.txt -Algorithm SHA256).Hash
@@ -71,15 +60,6 @@ if (-not $env:JARVIS_VOSK_MODEL_PATH -and -not (Test-Path (Join-Path $modelsDir 
     Invoke-WebRequest -Uri "https://alphacephei.com/vosk/models/$voskName.zip" -OutFile $zip
     Expand-Archive -Path $zip -DestinationPath $modelsDir -Force
     Remove-Item $zip
-}
-
-# 4b. Local text-to-image model (only when an NVIDIA GPU is usable)
-$imgStamp = Join-Path $stampDir "image-model"
-if ($hasGpu -and ($Setup -or -not (Test-Path $imgStamp))) {
-    Write-Step "Downloading local image model (one-time, ~7 GB)..."
-    & $venvPython -c "from jarvis import image_gen; image_gen.prefetch_local_model()"
-    if ($LASTEXITCODE -eq 0) { New-Item -ItemType File -Force -Path $imgStamp | Out-Null }
-    else { Write-Step "Image model download failed - will retry next launch." }
 }
 
 # 5. Configuration

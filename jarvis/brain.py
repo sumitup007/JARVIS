@@ -10,7 +10,8 @@ import json
 
 import httpx
 
-from . import briefing, config, image_gen, knowledge, memory, ollama_vram, system_control, weather
+from . import (briefing, config, downloads, image_gen, knowledge, memory, ollama_vram,
+               system_control, weather)
 from .browser_control import BrowserController, BrowserError
 
 SYSTEM_PROMPT = (
@@ -540,11 +541,20 @@ class Brain:
         return reply
 
     def _call_backend(self, backend: str, user_text: str) -> str:
+        # "download model qwen3:4b" — handled here so it works on every brain,
+        # including local models without tool use.
+        requested = downloads.match_download_request(user_text)
+        if requested:
+            return self._download_model_reply(requested)
         if backend == "gemini":
             if not config.GEMINI_API_KEY:
                 raise RuntimeError("GEMINI_API_KEY is not set in .env")
             return self._ask_gemini(user_text)
         if backend.startswith("ollama/"):
+            busy = downloads.manager.active(downloads.model_task_id(backend.split("/", 1)[1]))
+            if busy:
+                return (f"I'm still downloading {busy['label']} — {downloads.describe(busy)}. "
+                        "Pick another brain on the dashboard until it's ready.")
             # Local models have no tool use, so explicit image requests are
             # routed straight to the image generator.
             image_prompt = image_gen.match_image_request(user_text)
@@ -700,6 +710,19 @@ class Brain:
         return "That's taking more steps than I'd like — let's try something simpler."
 
     # -- Ollama (local, no tool-use) -----------------------------------
+
+    @staticmethod
+    def _download_model_reply(model: str) -> str:
+        installed = downloads.installed_models(max_age=0)
+        if installed is None:
+            return "I can't reach Ollama right now, so I can't download models."
+        if model in installed:
+            return f"{model} is already downloaded — it's in the brain list on the dashboard."
+        if not downloads.pull_model(model):
+            busy = downloads.manager.active(downloads.model_task_id(model))
+            return f"{model} is already downloading — {downloads.describe(busy) if busy else 'nearly done'}."
+        return (f"Downloading {model} in the background. The dashboard shows the progress, "
+                "and I'll tell you when it's ready.")
 
     @staticmethod
     def warm_up(backend: str) -> None:
