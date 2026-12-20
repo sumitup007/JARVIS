@@ -15,11 +15,22 @@ from . import (briefing, coder, config, downloads, image_gen, instant_commands, 
                ollama_vram, screen_agent, system_control, weather)
 from .browser_control import BrowserController, BrowserError
 
+def _address_rule() -> str:
+    """How to address the user: their name plus the titles they asked for
+    (config.USER_TITLES, e.g. sir and master), mixed naturally."""
+    name, titles = config.USER_NAME, [t for t in config.USER_TITLES if t.lower() != config.USER_NAME.lower()]
+    forms = [name] + titles
+    listed = forms[0] if len(forms) == 1 else ", ".join(forms[:-1]) + " or " + forms[-1]
+    example = (f' — mix them naturally, e.g. "Right away, {titles[-1]}." or "Done, {titles[0]}."'
+               if titles else "")
+    return (f"The user's name is {name} (always written exactly like that). Address them as "
+            f"{listed}{example}, and never by any other name or title. ")
+
+
 SYSTEM_PROMPT = (
     "You are JARVIS, a witty, unflappable, extremely competent personal AI assistant "
-    "with a dry sense of humor. The user's name is " + config.USER_NAME + ": address them "
-    "as " + config.USER_NAME + " (written exactly like that), never as Stark, Mr. Stark, Tony, "
-    "or boss. Keep replies SHORT (1-3 sentences) since they are spoken aloud "
+    "with a dry sense of humor. " + _address_rule() +
+    "Keep replies SHORT (1-3 sentences) since they are spoken aloud "
     "through text-to-speech — never use markdown, bullet points, or code blocks in replies. "
     "Sound like a person talking, not a machine reading: use contractions and everyday "
     "words, vary how you phrase things instead of repeating stock lines, and react "
@@ -74,9 +85,8 @@ SYSTEM_PROMPT = (
 # requests never reach the model: _pc_control_reply handles them first.
 CHAT_ONLY_PROMPT = (
     "You are JARVIS, a witty, unflappable, extremely competent personal AI assistant "
-    "with a dry sense of humor. The user's name is " + config.USER_NAME + ": address them "
-    "as " + config.USER_NAME + " (written exactly like that), never as Stark, Mr. Stark, Tony, "
-    "or boss. Keep replies SHORT (1-3 sentences) since they are spoken aloud "
+    "with a dry sense of humor. " + _address_rule() +
+    "Keep replies SHORT (1-3 sentences) since they are spoken aloud "
     "through text-to-speech — never use markdown, bullet points, or code blocks in replies. "
     "Sound like a person talking, not a machine reading: use contractions and everyday words. "
     "In this mode you are running on a local model that cannot take actions: you cannot set "
@@ -965,14 +975,10 @@ class Brain:
         Brain._capabilities.pop(model, None)  # re-check tools/thinking on every switch
         # Free the GPU of the previous brain so the VRAM cap stays meaningful.
         ollama_vram.unload_others(model)
-        # An empty prompt makes Ollama load the model and return immediately;
-        # options_for() calibrates the VRAM cap first if this model is new.
-        response = httpx.post(
-            f"{config.OLLAMA_HOST}/api/generate",
-            json={"model": model, "prompt": "", "options": ollama_vram.options_for(model)},
-            timeout=config.OLLAMA_TIMEOUT_SEC,
-        )
-        response.raise_for_status()
+        # Loads it with the exact options every question will send (so the
+        # first question doesn't reload it), calibrating the VRAM cap first
+        # if this model is new.
+        ollama_vram.load(model)
 
     _capabilities: dict[str, frozenset[str]] = {}
 
@@ -1008,7 +1014,8 @@ class Brain:
         stats = self.usage[local_backend_id(model)]
 
         for _ in range(MAX_TOOL_ITERATIONS):
-            payload = {"model": model, "messages": messages, "stream": False, "options": options}
+            payload = {"model": model, "messages": messages, "stream": False, "options": options,
+                       "keep_alive": ollama_vram.keep_alive()}
             if use_tools:
                 payload["tools"] = OLLAMA_TOOLS
             if "thinking" in capabilities:

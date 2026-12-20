@@ -183,6 +183,7 @@ class _Task:
     planned: list[str] = field(default_factory=list)  # dry-run
     zoom: tuple[int, int, int, int] | None = None  # inspect: region for the next screenshot
     end_step: bool = False     # the screen changed: look again before the next command
+    brain_model: str = ""      # the active local brain's model (gets the GPU back afterwards)
 
 
 # -- parsing -------------------------------------------------------------------------
@@ -325,16 +326,31 @@ def _call_model(provider: str, model: str, system: str, text: str, jpeg: bytes) 
             timeout=120)
         _raise_for(response, provider)
         return response.json()["choices"][0]["message"].get("content") or ""
-    payload = {"model": model, "stream": False, "keep_alive": "10m",
+    # Same options as the brain's requests (context size, GPU/RAM split): if
+    # this is the brain's own model, anything different would reload it.
+    payload = {"model": model, "stream": False, "keep_alive": ollama_vram.keep_alive(),
                "messages": [{"role": "system", "content": system},
                             {"role": "user", "content": text, "images": [b64]}],
-               "options": {**ollama_vram.options_for(model), "num_ctx": 8192, "temperature": 0.2}}
+               "options": {**ollama_vram.options_for(model), "temperature": 0.2}}
     if "thinking" in _ollama_caps(model):
         payload["think"] = False  # reasoning silently for a minute per step is too slow
     response = httpx.post(f"{config.OLLAMA_HOST}/api/chat", json=payload,
                           timeout=config.OLLAMA_TIMEOUT_SEC)
     _raise_for(response, provider)
     return response.json()["message"].get("content", "")
+
+
+def _give_back_gpu(task: _Task) -> None:
+    """A screen task that borrowed a local vision model other than the brain's
+    unloads it when done and reloads the brain's model, instead of keeping
+    both in GPU memory (each may use the whole per-model cap)."""
+    if not task.brain_model or ollama_vram._same_model(task.model, task.brain_model):
+        return
+    ollama_vram.unload(task.model)
+    try:
+        ollama_vram.load(task.brain_model)
+    except Exception as exc:  # noqa: BLE001 — it loads on the next question instead
+        print(f"[ScreenAgent] couldn't reload {task.brain_model}: {exc}")
 
 
 def _raise_for(response: httpx.Response, provider: str) -> None:
@@ -398,6 +414,8 @@ class ScreenAgent:
             if self._task is not None:
                 raise AgentError("I'm already working on something. Say stop first.")
             self._task = _Task(task, mode, provider, model)
+            if active_backend.startswith("ollama/"):
+                self._task.brain_model = active_backend.split("/", 1)[1]
             self._cancel.clear()
         threading.Thread(target=self._run, daemon=True, name="screen-agent").start()
         where = "" if provider in CLOUD else f" using {model.split(':')[0]}"
@@ -478,6 +496,10 @@ class ScreenAgent:
         print(f"[ScreenAgent] {kind}: {message}")
         self._emit("ink", shapes=[{"type": "clear"}])
         self._emit(kind, text=message or ("Done." if kind == "done" else "I couldn't finish that."))
+        # After reporting, so the user isn't kept waiting for the reload; skipped
+        # if another screen task has already started with the same model.
+        if task.provider == "ollama" and self._task is None:
+            _give_back_gpu(task)
 
     def _loop(self, task: _Task) -> None:
         empty_replies = 0

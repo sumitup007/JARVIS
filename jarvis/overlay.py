@@ -10,6 +10,7 @@ MARGIN = 24
 STATE_COLORS = {
     "idle": QColor(0, 170, 255),
     "listening": QColor(0, 255, 140),
+    "hearing": QColor(190, 255, 60),  # the user is talking (listening = waiting for them)
     "thinking": QColor(255, 190, 0),
     "speaking": QColor(0, 210, 255),
     "error": QColor(255, 70, 70),

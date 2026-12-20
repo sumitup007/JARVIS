@@ -24,6 +24,7 @@ import io
 import os
 import re
 import threading
+import time
 from pathlib import Path
 
 import httpx
@@ -113,6 +114,8 @@ def generate_image(prompt: str) -> str:
 _local_pipe = None
 _local_lock = threading.Lock()
 _local_ok: bool | None = None
+_last_used = 0.0  # time.monotonic() of the last local generation
+_local_weights_bytes = 0  # size of the loaded pipeline's weights (dashboard RAM bar)
 
 
 def local_available() -> bool:
@@ -132,7 +135,7 @@ def local_available() -> bool:
 
 
 def _local(prompt: str) -> bytes | None:
-    global _local_pipe
+    global _local_pipe, _last_used, _local_weights_bytes
     image_setup.fix_hf_tls()
     import torch
     from diffusers import AutoPipelineForText2Image
@@ -156,15 +159,55 @@ def _local(prompt: str) -> bytes | None:
             # fits beside a capped local LLM on a 12 GB card.
             _local_pipe.enable_model_cpu_offload()
             _local_pipe.set_progress_bar_config(disable=True)
-        # Turbo models are distilled for few steps with no classifier-free guidance.
-        image = _local_pipe(
-            prompt=prompt,
-            num_inference_steps=config.LOCAL_IMAGE_STEPS,
-            guidance_scale=0.0,
-        ).images[0]
+            _local_weights_bytes = sum(
+                p.numel() * p.element_size()
+                for c in _local_pipe.components.values() if isinstance(c, torch.nn.Module)
+                for p in c.parameters())
+        try:
+            # Turbo models are distilled for few steps with no classifier-free guidance.
+            image = _local_pipe(
+                prompt=prompt,
+                num_inference_steps=config.LOCAL_IMAGE_STEPS,
+                guidance_scale=0.0,
+            ).images[0]
+        finally:
+            # The weights are back in system RAM now (CPU offload), but PyTorch's
+            # allocator keeps the GPU memory it used reserved for itself —
+            # invisible to Ollama, which would then put fewer LLM layers on the
+            # GPU. Hand it back.
+            torch.cuda.empty_cache()
+            _last_used = time.monotonic()
+    _schedule_idle_unload()
     buf = io.BytesIO()
     image.save(buf, format="PNG")
     return buf.getvalue()
+
+
+def _schedule_idle_unload() -> None:
+    """Drop the image model after config.IMAGE_IDLE_UNLOAD_MIN idle minutes:
+    with CPU offload its ~7 GB of weights sit in system RAM between pictures.
+    The next picture reloads them from disk (a few seconds)."""
+    minutes = config.IMAGE_IDLE_UNLOAD_MIN
+    if minutes > 0:
+        timer = threading.Timer(minutes * 60 + 1, _unload_if_idle)
+        timer.daemon = True
+        timer.start()
+
+
+def _unload_if_idle() -> None:
+    global _local_pipe
+    with _local_lock:
+        # Each generation schedules its own check; only the one that fires a
+        # full idle period after the latest generation unloads anything.
+        if _local_pipe is None or time.monotonic() - _last_used < config.IMAGE_IDLE_UNLOAD_MIN * 60:
+            return
+        _local_pipe = None
+        import gc
+
+        import torch
+        gc.collect()
+        torch.cuda.empty_cache()
+    print(f"[Image] Unloaded the image model after {config.IMAGE_IDLE_UNLOAD_MIN:g} idle minutes")
 
 
 def _gemini(prompt: str) -> bytes | None:

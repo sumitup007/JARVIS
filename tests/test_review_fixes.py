@@ -159,7 +159,57 @@ with mock.patch.object(ollama_vram.config, "OLLAMA_MAX_VRAM_GB", 6.0), \
      mock.patch.object(ollama_vram, "_calibrate", side_effect=RuntimeError("boom")) as cal, \
      mock.patch.object(ollama_vram, "_load_cache", return_value={}):
     a = ollama_vram.options_for("m"); c = ollama_vram.options_for("m")
-check("calibration failure cached", a == {} and c == {} and cal.call_count == 1)
+base = {"num_ctx": ollama_vram.config.OLLAMA_NUM_CTX}
+check("calibration failure cached", a == base and c == base and cal.call_count == 1)
+
+# 10b. GPU/RAM split: the search fills the cap instead of stopping early.
+# Fake 37-layer model: 0.5 GB fixed + 0.2 GB per GPU layer (7.9 GB if all on GPU).
+GB = 1024**3
+def fake_measure(model, options):
+    n = options.get("num_gpu", 37)
+    return (0.5 + 0.2 * n) * GB, 8.5 * GB
+with mock.patch.object(ollama_vram, "_load_and_measure", side_effect=fake_measure) as lm, \
+     mock.patch.object(ollama_vram, "_layer_count", return_value=37):
+    r = ollama_vram._calibrate("m", 6.0 * GB, base)
+check("calibration fills the cap", r == {"num_gpu": 27} and lm.call_count <= 1 + ollama_vram.MAX_PROBES)
+check("calibration probes at the shared context size", all(c.args[1].get("num_ctx") == base["num_ctx"] for c in lm.call_args_list))
+with mock.patch.object(ollama_vram, "_load_and_measure", return_value=(5.3 * GB, 5.3 * GB)), \
+     mock.patch.object(ollama_vram, "_layer_count", return_value=37):
+    check("fitting model needs no num_gpu", ollama_vram._calibrate("m", 6.0 * GB, base) == {})
+with mock.patch.object(ollama_vram.config, "OLLAMA_MAX_VRAM_GB", 6.0), \
+     mock.patch.object(ollama_vram, "_calibrate", return_value={"num_gpu": 20}) as cal, \
+     mock.patch.object(ollama_vram, "_load_cache", return_value={}), \
+     mock.patch.object(ollama_vram, "_save_cache"):
+    o = ollama_vram.options_for("big")
+check("options = context size + split", o == {**base, "num_gpu": 20})
+
+# 10c. The brain and the screen agent send identical load options for the
+# same model (a mismatch makes Ollama reload it), and a borrowed vision model
+# is released afterwards while the brain's model is reloaded.
+from jarvis import screen_agent
+sent = []
+def capture(url, json=None, timeout=None, **kw):
+    req = httpx.Request("POST", url)
+    if url.endswith("/api/show"):
+        return httpx.Response(200, json={"capabilities": ["completion", "tools", "vision"]}, request=req)
+    sent.append(json)
+    return httpx.Response(200, json={"message": {"role": "assistant", "content": "ok"}}, request=req)
+b._turn_tainted = False; b._confirmed = None
+with mock.patch("httpx.post", side_effect=capture):
+    b._call_backend("ollama/llama3.2:3b", "hello")
+    screen_agent._call_model("ollama", "llama3.2:3b", "sys", "look", b"\xff\xd8")
+brain_opts = {k: v for k, v in sent[0]["options"].items() if k != "temperature"}
+agent_opts = {k: v for k, v in sent[-1]["options"].items() if k != "temperature"}
+check("agent and brain load options match", brain_opts == agent_opts and brain_opts.get("num_ctx") == base["num_ctx"])
+check("keep_alive sent by both", sent[0].get("keep_alive") == sent[-1].get("keep_alive") == ollama_vram.keep_alive())
+t = screen_agent._Task("x", "drive", "ollama", "qwen2.5vl:7b"); t.brain_model = "llama3.2:3b"
+with mock.patch.object(ollama_vram, "unload") as un, mock.patch.object(ollama_vram, "load") as ld:
+    screen_agent._give_back_gpu(t)
+check("borrowed vision model released", un.call_args.args == ("qwen2.5vl:7b",) and ld.call_args.args == ("llama3.2:3b",))
+t.model = "llama3.2:latest"; t.brain_model = "llama3.2"
+with mock.patch.object(ollama_vram, "unload") as un, mock.patch.object(ollama_vram, "load") as ld:
+    screen_agent._give_back_gpu(t)
+check("brain's own model kept loaded", not un.called and not ld.called)
 
 # 11. search query encoding
 from jarvis.browser_control import BrowserController

@@ -17,13 +17,14 @@ from PyQt6.QtWebChannel import QWebChannel
 from PyQt6.QtWebEngineWidgets import QWebEngineView
 from PyQt6.QtWidgets import QVBoxLayout, QWidget
 
-from . import ai_usage, config, downloads, version, weather
+from . import ai_usage, config, downloads, duplex, speech, version, weather
 
 HTML_PATH = Path(__file__).resolve().parent / "web" / "dashboard.html"
 RELEASE_NOTES_PATH = Path(__file__).resolve().parent.parent / "docs" / "RELEASE_NOTES.md"
 
-FAST_REFRESH_MS = 1000  # clock, CPU/mem/disk(C:)/net
-SLOW_REFRESH_MS = 4000  # top processes, projects, subsystems
+FAST_REFRESH_MS = 1000  # clock, CPU/mem/net, disk activity
+VOICE_REFRESH_MS = 100  # who's speaking + the mic level (the HUD's waveform)
+SLOW_REFRESH_MS = 4000  # top processes, projects, subsystems, disk space
 OPENAI_USAGE_REFRESH_MS = 30000  # external network call — don't hammer it
 WEATHER_REFRESH_MS = 15 * 60 * 1000  # weather doesn't change fast; avoid hammering the API
 OLLAMA_TAGS_REFRESH_SEC = 30  # installed-model list for the brain pills
@@ -67,12 +68,28 @@ def _memory_breakdown() -> dict:
     plus the fast-tick totals, so the bars stay live between slow ticks."""
     ram, vram = [], []
 
+    # The local image model, only if it's already loaded (never import torch
+    # here). With CPU offload its weights live in JARVIS's own RAM and use VRAM
+    # only while a picture is being drawn.
+    image_ram = image_vram = 0
+    try:
+        import sys
+        image_gen = sys.modules.get("jarvis.image_gen")
+        if image_gen is not None and getattr(image_gen, "_local_pipe", None) is not None:
+            image_ram = getattr(image_gen, "_local_weights_bytes", 0)
+            image_vram = sys.modules["torch"].cuda.memory_reserved()
+    except Exception:  # noqa: BLE001
+        pass
+
     # RAM: JARVIS itself (incl. its QtWebEngine helper processes) and Ollama.
     try:
         me = psutil.Process()
         procs = [me] + me.children(recursive=True)
         jarvis_bytes = sum(_safe_rss(p) for p in procs)
-        ram.append({"label": "JARVIS", "gb": round(_gb(jarvis_bytes), 2), "kind": "jarvis"})
+        image_ram = min(image_ram, jarvis_bytes)  # part of JARVIS's own memory
+        ram.append({"label": "JARVIS", "gb": round(_gb(jarvis_bytes - image_ram), 2), "kind": "jarvis"})
+        if image_ram:
+            ram.append({"label": "Image model", "gb": round(_gb(image_ram), 2), "kind": "image"})
     except Exception:  # noqa: BLE001
         pass
     ollama_bytes = 0
@@ -96,19 +113,67 @@ def _memory_breakdown() -> dict:
     except Exception:  # noqa: BLE001 — Ollama down/absent
         pass
 
-    # VRAM: the local image model, only if it's already loaded (never import torch here).
-    try:
-        import sys
-        image_gen = sys.modules.get("jarvis.image_gen")
-        if image_gen is not None and getattr(image_gen, "_local_pipe", None) is not None:
-            torch = sys.modules["torch"]
-            vram.append({"label": "Image model",
-                         "gb": round(_gb(torch.cuda.memory_reserved()), 2), "kind": "image"})
-    except Exception:  # noqa: BLE001
-        pass
+    if image_vram >= 0.05 * 1024**3:
+        vram.append({"label": "Image model", "gb": round(_gb(image_vram), 2), "kind": "image"})
 
     return {"ram": ram, "vram": vram}
 
+
+MAX_DRIVES = 6  # keeps the telemetry card a sensible height
+
+
+def _volume_label(root: str) -> str:
+    """The drive's name as Explorer shows it ("Windows", "Data"), or ""."""
+    try:
+        import ctypes
+        buf = ctypes.create_unicode_buffer(261)
+        if ctypes.windll.kernel32.GetVolumeInformationW(root, buf, len(buf), None, None, None, None, 0):
+            return buf.value.strip()
+    except Exception:  # noqa: BLE001 — the drive went away
+        pass
+    return ""
+
+
+def _disk_drives() -> list[dict]:
+    """Space on each local drive, in GB. Slow-tick only: a USB drive can take
+    a moment to answer. Network drives are skipped (psutil's default), and so
+    are optical drives and card readers / USB slots with nothing in them."""
+    system_drive = os.environ.get("SystemDrive", "C:").upper()
+    drives, seen = [], set()
+    for part in psutil.disk_partitions(all=False):
+        opts = set(part.opts.split(","))
+        # Windows reports rw/ro only for a volume it could read: an empty
+        # card reader is just "removable", and asking for its usage fails.
+        if "cdrom" in opts or not opts & {"rw", "ro"}:
+            continue
+        try:
+            usage = psutil.disk_usage(part.mountpoint)
+        except OSError:
+            continue
+        if not usage.total or (usage.total, usage.used) in seen:  # a subst'd letter
+            continue
+        seen.add((usage.total, usage.used))
+        drive = part.device.rstrip("\\/").upper()  # "C:"
+        drives.append({
+            "drive": drive,
+            "label": _volume_label(part.mountpoint),
+            "fs": part.fstype,
+            "system": drive == system_drive,
+            "removable": "removable" in opts,
+            "used_gb": round(_gb(usage.used), 1),
+            "free_gb": round(_gb(usage.free), 1),
+            "total_gb": round(_gb(usage.total), 1),
+            "pct": usage.percent,
+        })
+    return drives[:MAX_DRIVES]
+
+
+def _disk_io():
+    """System-wide disk read/write byte counters, or None if Windows has none."""
+    try:
+        return psutil.disk_io_counters()
+    except Exception:  # noqa: BLE001 — no physical disks / counters disabled
+        return None
 
 
 def _safe_rss(proc) -> int:
@@ -187,11 +252,13 @@ class SystemDashboard(QWidget):
         self._last_error: str | None = None
 
         self._prev_net = psutil.net_io_counters()
+        self._prev_disk_io = _disk_io()
         self._prev_net_time = time.time()
         self._proc_cache: dict[int, psutil.Process] = {}
         self._openai_usage_cache = {"available": False, "note": "not checked yet"}
         self._weather_cache = {"available": False, "note": "not checked yet"}
         self._mem_breakdown: dict | None = None
+        self._disks: list[dict] | None = None
         self._gpu_cache: dict | None = None
         self._projects_cache: list[dict] | None = None
 
@@ -219,6 +286,10 @@ class SystemDashboard(QWidget):
         self._fast_timer = QTimer(self)
         self._fast_timer.timeout.connect(self._push_update)
         self._fast_timer.start(FAST_REFRESH_MS)
+
+        # Runs only while the dashboard is on screen (see showEvent/hideEvent).
+        self._voice_timer = QTimer(self)
+        self._voice_timer.timeout.connect(self._push_voice)
 
         self._openai_timer = QTimer(self)
         self._openai_timer.timeout.connect(self._refresh_openai_usage)
@@ -253,16 +324,20 @@ class SystemDashboard(QWidget):
         if not self._fast_timer.isActive():
             self._fast_timer.start(FAST_REFRESH_MS)
             self._push_update()
+        if not self._voice_timer.isActive():
+            self._voice_timer.start(VOICE_REFRESH_MS)
         self.visibility_changed.emit(True)
 
     def hideEvent(self, event) -> None:  # noqa: N802, ANN001
         super().hideEvent(event)
         self._fast_timer.stop()  # nothing to draw; don't run nvidia-smi/git every second
+        self._voice_timer.stop()
         self.visibility_changed.emit(False)
 
     def shutdown(self) -> None:
         """Stop polling and drop queued background refreshes (app quit)."""
         self._fast_timer.stop()
+        self._voice_timer.stop()
         self._pool.shutdown(wait=False, cancel_futures=True)
 
     # -- Background refresh -------------------------------------------------
@@ -372,13 +447,17 @@ class SystemDashboard(QWidget):
 
         cpu = psutil.cpu_percent(interval=None)
         vm = psutil.virtual_memory()
-        du = psutil.disk_usage("C:\\")
 
         net = psutil.net_io_counters()
         elapsed = max(now_t - self._prev_net_time, 0.001)
         up_kbps = (net.bytes_sent - self._prev_net.bytes_sent) / elapsed / 1024
         down_kbps = (net.bytes_recv - self._prev_net.bytes_recv) / elapsed / 1024
-        self._prev_net, self._prev_net_time = net, now_t
+        disk_io, prev_io = _disk_io(), self._prev_disk_io
+        read_mbps = write_mbps = 0.0
+        if disk_io is not None and prev_io is not None:
+            read_mbps = max(disk_io.read_bytes - prev_io.read_bytes, 0) / elapsed / 1024**2
+            write_mbps = max(disk_io.write_bytes - prev_io.write_bytes, 0) / elapsed / 1024**2
+        self._prev_net, self._prev_disk_io, self._prev_net_time = net, disk_io, now_t
 
         self._refresh_async("gpu", _gpu_stats, lambda v: setattr(self, "_gpu_cache", v))
         gpu = self._gpu_cache
@@ -386,6 +465,8 @@ class SystemDashboard(QWidget):
         if do_slow or self._mem_breakdown is None:
             self._refresh_async("mem_breakdown", _memory_breakdown,
                                 lambda v: setattr(self, "_mem_breakdown", v))
+        if do_slow or self._disks is None:
+            self._refresh_async("disks", _disk_drives, lambda v: setattr(self, "_disks", v))
         data = {
             "date": now.strftime("%A, %B %d %Y").upper(),
             "time": now.strftime("%I:%M %p"),
@@ -398,7 +479,9 @@ class SystemDashboard(QWidget):
             "mem_breakdown": self._mem_breakdown,
             "downloads": downloads.manager.snapshot(),
             "gpu_name": gpu["gpu_name"] if gpu else "",
-            "disk_pct": du.percent,
+            "disks": self._disks,
+            "disk_read_mbps": read_mbps,
+            "disk_write_mbps": write_mbps,
             "net_up": up_kbps,
             "net_down": down_kbps,
             "gpu_util": gpu["gpu_util"] if gpu else 0,
@@ -406,6 +489,7 @@ class SystemDashboard(QWidget):
             "gpu_mem_used": gpu["gpu_mem_used"] if gpu else 0,
             "gpu_mem_total": gpu["gpu_mem_total"] if gpu else 0,
             "gpu_available": gpu is not None,
+            "vram_cap_gb": config.OLLAMA_MAX_VRAM_GB,
             "jarvis_state": self._jarvis_state,
             "last_activation": self._last_activation,
             "last_backend": self._last_backend,
@@ -440,6 +524,26 @@ class SystemDashboard(QWidget):
             f"}})({json.dumps(data)});"
         )
         self._view.page().runJavaScript(script)
+
+    def _push_voice(self) -> None:
+        """Who's talking right now, and how loud the mic is (10x a second)."""
+        ear = self._voice_activation
+        if speech.is_speaking():
+            # The mic hears JARVIS too; "both" = someone is talking over it.
+            speaker = "both" if duplex.user_talking_over() else "jarvis"
+        elif ear is not None and ear.voice_active:
+            speaker = "user"
+        else:
+            speaker = "none"
+        payload = {
+            "speaker": speaker,
+            "level": round(ear.level, 3) if ear is not None else 0.0,
+            "mic": bool(ear is not None and ear.running),
+            "conversation": config.ALWAYS_LISTEN,
+            "barge_in": config.ALWAYS_LISTEN and config.BARGE_IN,
+            "open_mic": config.OPEN_MIC,
+        }
+        self._view.page().runJavaScript(f"window.updateVoice && window.updateVoice({json.dumps(payload)});")
 
     def _installed_local_models(self) -> set[str] | None:
         """Names of models Ollama has pulled, or None if Ollama is unreachable.
@@ -531,16 +635,23 @@ class SystemDashboard(QWidget):
         if self._brain is not None and self._brain.browser_active:
             browser_status = "ONLINE"
 
-        voice_status = "ONLINE"
-        if self._voice_activation is not None and not self._voice_activation.is_listening:
-            voice_status = "BUSY"
+        ear = self._voice_activation
+        if ear is None or not ear.running:
+            voice_status = "OFFLINE"  # no microphone
+        elif ear.is_listening:
+            voice_status = "ONLINE"   # waiting for a clap / the wake word
+        else:
+            voice_status = "BUSY"     # in a conversation
+        voice_sub = "open mic" if config.OPEN_MIC else 'clap + "hey jarvis"'
+        if config.ALWAYS_LISTEN:
+            voice_sub += " · always listening, talk over JARVIS to interrupt"
 
         busy = self._jarvis_state not in ("idle", "error")
         return [
             {"title": "Speech Recognition (Vosk)", "sub": "offline STT", "status": "ONLINE"},
             {"title": "Text-to-Speech", "sub": "edge-tts / SAPI5 fallback", "status": "ONLINE"},
             {"title": "Browser Control", "sub": "Playwright / Chromium", "status": browser_status},
-            {"title": "Voice Activation", "sub": "clap + \"hey jarvis\"", "status": voice_status},
+            {"title": "Voice Activation", "sub": voice_sub, "status": voice_status},
             {"title": "Conversation", "sub": "current turn", "status": "BUSY" if busy else "ONLINE"},
         ]
 

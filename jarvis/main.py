@@ -1,4 +1,8 @@
-"""Entry point: floating JARVIS icon, click / clap-twice / "hey jarvis" to talk."""
+"""Entry point: floating JARVIS icon, click / clap-twice / "hey jarvis" to talk.
+
+The microphone stays open the whole time (voice_activation.py): a
+conversation keeps going until you stop talking, and you can talk over JARVIS
+(conversation_worker.py, duplex.py)."""
 
 import os
 import subprocess
@@ -25,6 +29,9 @@ from .voice_activation import VoiceActivationListener
 ERROR_TOAST_MIN_INTERVAL_SEC = 30.0
 
 DEFAULT_TOOLTIP = 'JARVIS — click to talk, double-clap or "hey jarvis" also works'
+
+# Not a person waking JARVIS up: what the open mic happened to hear.
+OPEN_MIC_ACTIVATION = "open_mic"
 
 # Activation sources allowed to wake JARVIS from sleep mode.
 WAKE_CAPABLE_ACTIVATIONS = ("wake_word", "hotkey")
@@ -88,7 +95,7 @@ class JarvisApp:
         self.worker: ConversationWorker | None = None
         self.text_worker: TextCommandWorker | None = None
         self.announce_worker: AnnounceWorker | None = None
-        self._announcement_queue: list[str] = []
+        self._announcement_queue: list[tuple[str, str]] = []  # (text, source)
         # Model warm-ups in flight; references kept so the QThreads aren't
         # garbage-collected while running.
         self._load_workers: set[ModelLoadWorker] = set()
@@ -117,6 +124,7 @@ class JarvisApp:
         self.overlay.quit_requested.connect(self.app.quit)
         self.overlay.dashboard_requested.connect(self.dashboard.request_open)
         self.voice_activation.activation_requested.connect(self.start_turn)
+        self.voice_activation.utterance_heard.connect(self._on_open_mic_utterance)
         self.voice_activation.error.connect(self._on_activation_error)
         self.reminder_store.announce.connect(self._on_reminder_announce)
         self.dashboard.visibility_changed.connect(self._on_dashboard_visibility_changed)
@@ -159,19 +167,24 @@ class JarvisApp:
         )
 
     def start_turn(self, *args) -> None:
+        """Start a conversation. args: (activation method, request already heard)."""
         if self._is_busy():
             return
 
-        activation_method = args[0] if args else "click"
+        activation_method = args[0] if args and isinstance(args[0], str) else "click"
+        first_text = args[1] if len(args) > 1 else None
+        wake_audio = self.voice_activation.take_wake_audio() if activation_method == "wake_word" else None
         if self._asleep:
             if activation_method not in WAKE_CAPABLE_ACTIVATIONS:
-                return  # asleep: claps and orb clicks are ignored
+                return  # asleep: claps, orb clicks and the open mic are ignored
             self._wake_up()
         self.dashboard.set_last_activation(activation_method)
 
         self.voice_activation.suspend()
 
-        self.worker = ConversationWorker(self.brain, activation_method)
+        self.worker = ConversationWorker(
+            self.brain, activation_method, ear=self.voice_activation, first_text=first_text,
+            wake_audio=wake_audio, keep_going=lambda: not self._asleep)
         self.worker.state_changed.connect(self._on_state_changed)
         self.worker.partial_transcript.connect(self.dashboard.set_live_transcript)
         self.worker.transcript_ready.connect(self._on_voice_transcript)
@@ -189,9 +202,24 @@ class JarvisApp:
         # Announcements that came due mid-conversation were queued — speak the
         # backlog now (keeps voice activation suspended); otherwise release the mic.
         if self._announcement_queue:
-            self._speak_announcement(self._announcement_queue.pop(0))
+            self._speak_announcement(*self._announcement_queue.pop(0))
         else:
             self.voice_activation.resume()
+
+    def _start_turn_or_resume(self, *args) -> None:
+        """start_turn() after an announcement; if it can't start (asleep, or a
+        typed command is running), turn wake-word detection back on rather
+        than leave it off."""
+        self.start_turn(*args)
+        talking = any(w is not None and w.isRunning() for w in (self.worker, self.announce_worker))
+        if not talking:
+            self.voice_activation.resume()
+
+    def _on_open_mic_utterance(self, text: str) -> None:
+        """config.OPEN_MIC: something was said with no wake word — answer it."""
+        if not self._is_busy() and not self._asleep:
+            print(f"[Open mic] {text}")
+            self.start_turn(OPEN_MIC_ACTIVATION, text)
 
     # -- Reminder announcements (fired by ReminderStore on the main thread) ----
 
@@ -203,12 +231,14 @@ class JarvisApp:
             self.tray.notify("Reminder", text, kind="reminder")
         self._announce(text)
 
-    def _announce(self, text: str) -> None:
+    def _announce(self, text: str, source: str = "") -> None:
+        """Say `text` unprompted. `source` "agent" marks the screen agent's
+        lines, so "stop" said over one of them stops the agent too."""
         if self._is_busy():
             # A turn (or another announcement) owns the mic/speakers — queue it.
-            self._announcement_queue.append(text)
+            self._announcement_queue.append((text, source))
             return
-        self._speak_announcement(text)
+        self._speak_announcement(text, source)
 
     # -- Model loading ("I am ready for you, SUMITUP") ---------------------------
 
@@ -308,18 +338,31 @@ class JarvisApp:
                   for t in running]
         self.tray.set_activity("; ".join(parts))
 
-    def _speak_announcement(self, text: str) -> None:
+    def _speak_announcement(self, text: str, source: str = "") -> None:
         # speech.speak blocks, so it must run off the main thread.
         self.voice_activation.suspend()
-        self.announce_worker = AnnounceWorker(text)
+        self.announce_worker = AnnounceWorker(text, ear=self.voice_activation, source=source)
         self.announce_worker.state_changed.connect(self._on_state_changed)
         self.announce_worker.error.connect(lambda msg: print(f"[Reminder] {msg}"))
         self.announce_worker.finished.connect(self._on_announcement_finished)
         self.announce_worker.start()
 
     def _on_announcement_finished(self) -> None:
+        worker = self.announce_worker
+        interruption = worker.interruption if worker is not None else None
+        if interruption is not None:
+            # The user talked over the announcement.
+            kind, text = interruption
+            if kind == "stop":
+                if worker.source == "agent" and screen_agent.agent.running:
+                    screen_agent.agent.stop("you told me to stop")  # "say stop to stop me"
+            else:
+                # They want to say something: listen (or answer what they said).
+                self._listen_after_announcement = False
+                QTimer.singleShot(200, lambda: self._start_turn_or_resume("barge_in", text or None))
+                return
         if self._announcement_queue:
-            self._speak_announcement(self._announcement_queue.pop(0))
+            self._speak_announcement(*self._announcement_queue.pop(0))
         elif self._listen_after_announcement and (screen_agent.agent.pending_question
                                                   or coder.agent.awaiting_answer):
             # The screen agent asked "should I send it?" (or the coder "shall
@@ -327,7 +370,7 @@ class JarvisApp:
             # word. (A moment's delay lets the announce thread fully finish,
             # or start_turn would see it busy.)
             self._listen_after_announcement = False
-            QTimer.singleShot(200, lambda: self.start_turn("agent_question"))
+            QTimer.singleShot(200, lambda: self._start_turn_or_resume("agent_question"))
         else:
             self.voice_activation.resume()
 
@@ -354,13 +397,13 @@ class JarvisApp:
         elif kind == "resumed":
             self.ink.banner_requested.emit(AGENT_BANNERS.get(payload.get("mode", "drive"), ""))
         elif kind == "say":
-            self._announce(text)
+            self._announce(text, source="agent")
         elif kind == "ask":
             self.dashboard.bridge.reply_ready.emit(text)
             if config.TOASTS_ENABLED:
                 self.tray.notify("JARVIS needs your OK", text, kind="info")
             self._listen_after_announcement = True
-            self._announce(text)
+            self._announce(text, source="agent")
         elif kind in ("done", "failed", "stopped"):
             self.ink.banner_requested.emit("")
             self._agent_activity = ""
@@ -531,7 +574,7 @@ class JarvisApp:
     def _on_text_command_finished(self) -> None:
         announcing = self.announce_worker is not None and self.announce_worker.isRunning()
         if self._announcement_queue and not announcing:
-            self._speak_announcement(self._announcement_queue.pop(0))
+            self._speak_announcement(*self._announcement_queue.pop(0))
 
     def _on_dashboard_reply(self, reply: str) -> None:
         self.dashboard.bridge.reply_ready.emit(reply)
@@ -580,6 +623,10 @@ class JarvisApp:
         print('JARVIS is running. Clap twice or say "hey jarvis" to talk (the orb only '
               "appears while it's listening/thinking/speaking, and stays hidden while the "
               "dashboard is open).")
+        if config.ALWAYS_LISTEN:
+            print("Always listening: after a reply just keep talking (no wake word), talk "
+                  'over JARVIS to interrupt, and say "that\'s all" when you\'re done.'
+                  + (" Open mic is ON: anything you say starts a conversation." if config.OPEN_MIC else ""))
         return self.app.exec()
 
 

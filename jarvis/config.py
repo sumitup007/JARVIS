@@ -20,6 +20,16 @@ OLLAMA_TIMEOUT_SEC = float(os.getenv("JARVIS_OLLAMA_TIMEOUT", "180"))
 # RAM on the CPU (slower). 0 = no cap. Calibrated once per model (ollama_vram.py).
 OLLAMA_MAX_VRAM_GB = float(os.getenv("JARVIS_OLLAMA_MAX_VRAM_GB", "6"))
 VRAM_CALIBRATION_PATH = Path(__file__).resolve().parent.parent / "jarvis_data" / "vram_calibration.json"
+# Context window (tokens) for every local model request. JARVIS's instructions
+# plus its ~40 tool descriptions are ~4,300 tokens on their own — more than
+# Ollama's default 4,096, which silently cut most of them off. Chat, warm-up
+# and the screen agent all use this one value, so a model is never reloaded
+# just to change it, and the VRAM cap above is calibrated for it.
+OLLAMA_NUM_CTX = int(os.getenv("JARVIS_OLLAMA_NUM_CTX", "8192"))
+# How long Ollama keeps the brain's model loaded after the last question:
+# "30m", "2h", or -1 for as long as JARVIS runs. Ollama's own default is 5
+# minutes, after which the next question waits for the whole model to reload.
+OLLAMA_KEEP_ALIVE = os.getenv("JARVIS_OLLAMA_KEEP_ALIVE", "30m").strip() or "30m"
 
 # Local models offered as switchable backends on the dashboard (all served by
 # the local Ollama runtime — each gets its own button).
@@ -76,6 +86,10 @@ OPENAI_MODEL = os.getenv("JARVIS_OPENAI_MODEL", "gpt-4o-mini")
 IMAGE_BACKEND = os.getenv("JARVIS_IMAGE_BACKEND", "local").strip().lower()
 LOCAL_IMAGE_MODEL = os.getenv("JARVIS_LOCAL_IMAGE_MODEL", "stabilityai/sdxl-turbo")
 LOCAL_IMAGE_STEPS = int(os.getenv("JARVIS_LOCAL_IMAGE_STEPS", "4"))
+# The local image model sits in system RAM (~7 GB) between pictures and only
+# borrows the GPU while drawing. Unload it after this many idle minutes
+# (0 = keep it loaded; the next picture then takes a few seconds longer).
+IMAGE_IDLE_UNLOAD_MIN = float(os.getenv("JARVIS_IMAGE_IDLE_UNLOAD_MIN", "10"))
 GEMINI_IMAGE_MODEL = os.getenv("JARVIS_GEMINI_IMAGE_MODEL", "gemini-2.5-flash-image")
 OPENAI_IMAGE_MODEL = os.getenv("JARVIS_OPENAI_IMAGE_MODEL", "gpt-image-1")
 
@@ -85,9 +99,11 @@ DEFAULT_BACKEND = os.getenv("JARVIS_DEFAULT_BACKEND", "ollama").strip().lower()
 
 # What JARVIS calls you. USER_NAME is how it's written (replies, dashboard);
 # USER_NAME_SPOKEN is how the voice says it — an all-caps name would
-# otherwise be spelled out letter by letter.
+# otherwise be spelled out letter by letter. USER_TITLES are the forms of
+# address it mixes in with your name ("Yes, master?", "Done, sir.").
 USER_NAME = os.getenv("JARVIS_USER_NAME", "SUMITUP").strip() or "SUMITUP"
 USER_NAME_SPOKEN = os.getenv("JARVIS_USER_NAME_SPOKEN", "Sumit up").strip() or USER_NAME
+USER_TITLES = [t.strip() for t in os.getenv("JARVIS_USER_TITLES", "sir,master").split(",") if t.strip()]
 
 # Spoken once a brain's model has finished loading (at startup and whenever
 # you switch brains on the dashboard).
@@ -140,6 +156,28 @@ CLAP_WINDOW_SEC = float(os.getenv("JARVIS_CLAP_WINDOW", "1.2"))
 CLAPS_REQUIRED = int(os.getenv("JARVIS_CLAPS_REQUIRED", "2"))
 
 WAKE_WORD = os.getenv("JARVIS_WAKE_WORD", "hey jarvis").strip().lower()  # empty disables
+
+
+def _flag(name: str, default: str) -> bool:
+    return os.getenv(name, default).strip().lower() in ("1", "true", "yes", "on")
+
+
+# Always listening (voice_activation.py, duplex.py). The microphone never
+# closes: talk over JARVIS to interrupt it ("stop", "wait", or just start
+# talking) — it tells your voice from its own by comparing what it hears with
+# what it is saying — and after each reply it keeps listening for your next
+# sentence, no wake word needed, until you've been quiet for
+# CONVERSATION_TIMEOUT seconds. ALWAYS_LISTEN=0 goes back to one question per
+# wake word / clap / hotkey, with the mic off while JARVIS talks.
+ALWAYS_LISTEN = _flag("JARVIS_ALWAYS_LISTEN", "true")
+CONVERSATION_TIMEOUT_SEC = float(os.getenv("JARVIS_CONVERSATION_TIMEOUT", "10"))
+# Talking over JARVIS stops it (part of ALWAYS_LISTEN). Turn off if loud
+# speakers make it stop itself mid-sentence; headphones never have that problem.
+BARGE_IN = _flag("JARVIS_BARGE_IN", "true")
+# Open mic: even with no conversation going, anything you say starts one —
+# no "hey jarvis" at all. Off by default: JARVIS would also answer phone
+# calls, people in the room and the TV.
+OPEN_MIC = _flag("JARVIS_OPEN_MIC", "false")
 
 # Offline fallback voice (Windows SAPI5), used only when edge-tts is unreachable.
 # Zira matches the default (female) neural voice; "david" for a male one.

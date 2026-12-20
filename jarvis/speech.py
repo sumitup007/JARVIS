@@ -5,6 +5,7 @@ back to the local SAPI5 voice if there's no internet or edge-tts fails.
 """
 
 import asyncio
+import contextlib
 import ctypes
 import hashlib
 import json
@@ -25,6 +26,13 @@ from . import config
 vosk.SetLogLevel(-1)
 
 _vosk_model = None
+_speaking = threading.Event()  # JARVIS's voice is coming out of the speakers right now
+last_spoken = ""  # what JARVIS said last, as spoken (to recognize its own echo)
+MAX_UTTERANCE_SEC = 30.0  # one spoken request is cut off after this long
+
+
+def is_speaking() -> bool:
+    return _speaking.is_set()
 
 
 def _new_tts_engine():
@@ -41,33 +49,66 @@ def _new_tts_engine():
     return engine
 
 
-def _speak_sapi_fallback(text: str) -> None:
+def _speak_sapi_fallback(text: str, stop: threading.Event | None = None) -> bool:
     engine = _new_tts_engine()
+    cut = False
+
+    def on_word(name, location, length) -> None:  # noqa: ANN001
+        nonlocal cut
+        if stop.is_set() and not cut:
+            cut = True
+            engine.stop()  # ends runAndWait() after the current word
+
+    if stop is not None:
+        engine.connect("started-word", on_word)
+    _speaking.set()
     try:
         engine.say(text)
         engine.runAndWait()
     finally:
+        _speaking.clear()
         engine.stop()
+    return not cut
 
 
-def _play_mp3(path: str) -> None:
-    """Play an MP3 via MCI. Raises on any MCI error so speak() can fall back
-    to SAPI instead of failing silently."""
+def _play_mp3(path: str, stop: threading.Event | None = None) -> bool:
+    """Play an MP3 via MCI; False if `stop` was set and cut it short. Raises
+    on any MCI error so speak() can fall back to SAPI instead of failing
+    silently."""
     winmm = ctypes.windll.winmm
     alias = "jarvis_tts"
 
-    def mci(command: str) -> None:
-        rc = winmm.mciSendStringW(command, None, 0, None)
+    def mci(command: str) -> str:
+        buf = ctypes.create_unicode_buffer(128)
+        rc = winmm.mciSendStringW(command, buf, 128, None)
         if rc:
-            buf = ctypes.create_unicode_buffer(256)
-            winmm.mciGetErrorStringW(rc, buf, 256)
-            raise RuntimeError(f"MCI error {rc}: {buf.value}")
+            err = ctypes.create_unicode_buffer(256)
+            winmm.mciGetErrorStringW(rc, err, 256)
+            raise RuntimeError(f"MCI error {rc}: {err.value}")
+        return buf.value
 
     winmm.mciSendStringW(f"close {alias}", None, 0, None)  # clear any stale alias
     mci(f'open "{path}" type mpegvideo alias {alias}')
+    _speaking.set()
     try:
-        mci(f"play {alias} wait")
+        if stop is None:
+            mci(f"play {alias} wait")
+            return True
+        # Play asynchronously and poll, so playback can stop mid-sentence.
+        mci(f"set {alias} time format milliseconds")
+        length = int(mci(f"status {alias} length") or 0) / 1000
+        mci(f"play {alias}")
+        started = time.monotonic()
+        deadline = started + (length or 60) + 2
+        while time.monotonic() < deadline:
+            if stop.wait(0.04):
+                winmm.mciSendStringW(f"stop {alias}", None, 0, None)
+                return False
+            if mci(f"status {alias} mode") != "playing" and time.monotonic() - started > 0.3:
+                return True
+        return True
     finally:
+        _speaking.clear()
         winmm.mciSendStringW(f"close {alias}", None, 0, None)
 
 
@@ -108,18 +149,20 @@ def _store_in_cache(tmp_path: str, cache_path) -> None:
         pass
 
 
-def _speak_edge(text: str) -> None:
+def _speak_edge(text: str, stop: threading.Event | None = None) -> bool:
     cached = _cache_path(text) if len(text) <= _CACHEABLE_CHARS else None
     if cached is not None and cached.exists():
-        _play_mp3(str(cached))
-        return
+        return _play_mp3(str(cached), stop)
     fd, tmp = tempfile.mkstemp(suffix=".mp3")
     os.close(fd)
     try:
         asyncio.run(_synthesize(text, tmp))
-        _play_mp3(tmp)
+        if stop is not None and stop.is_set():
+            return False  # interrupted while the audio was being made
+        finished = _play_mp3(tmp, stop)
         if cached is not None:
             _store_in_cache(tmp, cached)
+        return finished
     finally:
         try:
             os.remove(tmp)  # already gone if it was moved into the cache
@@ -219,17 +262,24 @@ def _spoken_form(text: str) -> str:
     return _say_user_name(speakable(text))
 
 
-def speak(text: str) -> None:
+def speak(text: str, stop: threading.Event | None = None) -> bool:
     """Blocking text-to-speech: a natural neural voice (edge-tts,
-    JARVIS_EDGE_TTS_VOICE), with the offline Windows SAPI5 voice as fallback."""
+    JARVIS_EDGE_TTS_VOICE), with the offline Windows SAPI5 voice as fallback.
+
+    Setting `stop` (e.g. duplex.BargeInMonitor.interrupted, when the user
+    talks over JARVIS) cuts it short; returns False if that happened."""
+    global last_spoken
     text = _spoken_form(text or "")
     if not text:
-        return
+        return True
+    last_spoken = text
     try:
-        _speak_edge(text)
+        return _speak_edge(text, stop)
     except Exception as exc:  # noqa: BLE001
+        if stop is not None and stop.is_set():
+            return False
         print(f"[Speech] edge-tts failed ({type(exc).__name__}: {str(exc)[:120]}); using offline voice")
-        _speak_sapi_fallback(text)
+        return _speak_sapi_fallback(text, stop)
 
 
 class SpeechRecognitionError(Exception):
@@ -252,68 +302,100 @@ def listen_once(
     timeout: float = config.VOSK_LISTEN_TIMEOUT_SEC,
     silence_timeout: float = config.VOSK_SILENCE_TIMEOUT_SEC,
     on_partial=None,
+    source=None,
+    on_speech=None,
+    skip_sec: float = 0.0,
+    max_sec: float = MAX_UTTERANCE_SEC,
 ) -> str | None:
     """Blocking single-utterance capture using the local, offline Vosk engine.
 
-    If on_partial is given, it's called with the live in-progress transcript
-    (a str) as it firms up, so a caller can mirror it somewhere in real time.
+    `timeout` is how long to wait for the user to start talking; once they
+    have, it listens until `silence_timeout` seconds of quiet (or `max_sec`),
+    so a long sentence is never cut off mid-way.
 
-    Returns the recognized text, or None if nothing intelligible was heard before timeout.
+    `source` is the always-open microphone (voice_activation's listener);
+    without one this opens the mic itself. `skip_sec` ignores the first
+    moments (the tail of JARVIS's own voice). `on_speech()` is called once
+    when the user starts talking; `on_partial(text)` with the live transcript
+    as it firms up, so a caller can mirror it somewhere in real time.
+
+    Returns the recognized text, or None if nothing intelligible was heard.
     Raises SpeechRecognitionError if the model or microphone isn't available.
     """
     model = _get_vosk_model()
     samplerate = config.VOSK_SAMPLE_RATE
     recognizer = vosk.KaldiRecognizer(model, samplerate)
 
-    audio_queue: queue.Queue[bytes] = queue.Queue()
+    if source is not None:
+        audio_queue = source.tap()
+        stream = contextlib.nullcontext()
+    else:
+        audio_queue: queue.Queue[bytes] = queue.Queue()
 
-    def callback(indata, frames, time_info, status) -> None:  # noqa: ANN001
-        audio_queue.put(bytes(indata))
+        def callback(indata, frames, time_info, status) -> None:  # noqa: ANN001
+            audio_queue.put(bytes(indata))
+
+        try:
+            stream = sd.RawInputStream(
+                samplerate=samplerate,
+                blocksize=4000,
+                dtype="int16",
+                channels=1,
+                callback=callback,
+            )
+        except Exception as exc:  # noqa: BLE001
+            raise SpeechRecognitionError(f"Could not open microphone: {exc}") from exc
 
     heard_speech = False
-    last_voice_time = time.time()
-    start_time = time.time()
+    start = time.monotonic()
+    speech_start = last_voice = start
     last_partial = ""
-
     try:
-        stream = sd.RawInputStream(
-            samplerate=samplerate,
-            blocksize=4000,
-            dtype="int16",
-            channels=1,
-            callback=callback,
-        )
-    except Exception as exc:  # noqa: BLE001
-        raise SpeechRecognitionError(f"Could not open microphone: {exc}") from exc
-
-    with stream:
-        while True:
-            now = time.time()
-            if now - start_time > timeout:
-                break
-            try:
-                data = audio_queue.get(timeout=0.2)
-            except queue.Empty:
-                if heard_speech and time.time() - last_voice_time > silence_timeout:
+        with stream:
+            while True:
+                now = time.monotonic()
+                if not heard_speech and now - start > timeout:
                     break
-                continue
+                if heard_speech and (now - last_voice > silence_timeout or now - speech_start > max_sec):
+                    break
+                try:
+                    data = audio_queue.get(timeout=0.2)
+                except queue.Empty:
+                    continue
+                if now - start < skip_sec:
+                    continue
 
-            recognizer.AcceptWaveform(data)
+                recognizer.AcceptWaveform(data)
 
-            if on_partial is not None:
-                partial = json.loads(recognizer.PartialResult()).get("partial", "").strip()
-                if partial and partial != last_partial:
-                    last_partial = partial
-                    on_partial(partial)
+                if on_partial is not None:
+                    partial = json.loads(recognizer.PartialResult()).get("partial", "").strip()
+                    if partial and partial != last_partial:
+                        last_partial = partial
+                        on_partial(partial)
 
-            samples = np.frombuffer(data, dtype=np.int16)
-            volume = float(np.abs(samples).mean()) if samples.size else 0.0
-            if volume > config.VOSK_VOICE_THRESHOLD:
-                heard_speech = True
-                last_voice_time = time.time()
-            elif heard_speech and time.time() - last_voice_time > silence_timeout:
-                break
+                samples = np.frombuffer(data, dtype=np.int16)
+                volume = float(np.abs(samples).mean()) if samples.size else 0.0
+                if volume > config.VOSK_VOICE_THRESHOLD:
+                    last_voice = time.monotonic()
+                    if not heard_speech:
+                        heard_speech, speech_start = True, last_voice
+                        if on_speech is not None:
+                            on_speech()
+    finally:
+        if source is not None:
+            source.untap(audio_queue)
 
     result = json.loads(recognizer.FinalResult())
     text = result.get("text", "").strip()
     return text or None
+
+
+def transcribe(blocks) -> str:
+    """Transcribe recorded audio (16 kHz mono int16 blocks)."""
+    recognizer = vosk.KaldiRecognizer(_get_vosk_model(), config.VOSK_SAMPLE_RATE)
+    parts = []
+    for block in blocks:
+        if recognizer.AcceptWaveform(block):
+            parts.append(json.loads(recognizer.Result()).get("text", ""))
+    parts.append(json.loads(recognizer.FinalResult()).get("text", ""))
+    return " ".join(p for p in parts if p).strip()
